@@ -2,6 +2,7 @@
 name: genesis-wrap-up
 description: End-of-session discipline for a Genesis-adopted project. Use this before ending ANY working session in this project — after completing work, after a failed or partial attempt, and whenever the user says they're done, signs off, says "wrapping up", "that's everything", "let's stop here", or similar. A session is not properly finished until this has run, even if the honest answer is "incomplete, stopped at X".
 ---
+<!-- Genesis kit source: GENESIS_SOURCE_PLACEHOLDER -->
 
 # Genesis wrap-up
 

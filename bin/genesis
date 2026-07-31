@@ -75,9 +75,17 @@ atomic_write() {
   mv "$tmp" "$dest"
 }
 
-# Compare file $1 to stdin content, ignoring the first line of each (the
-# provenance header, which legitimately changes between kit versions).
-# Returns 0 if the bodies (everything after line 1) are identical.
+# Normalize a Genesis provenance line ("<!-- Genesis kit source: ... -->",
+# wherever it appears in the file -- GENESIS.md carries it on line 1, the
+# skill file carries it after its YAML frontmatter) to a fixed placeholder,
+# so two copies stamped with different commits/dates can still compare equal
+# on everything that actually matters.
+normalize_provenance() {
+  sed -E 's/^<!-- Genesis kit source:.*-->$/<!-- Genesis kit source: STAMP -->/'
+}
+
+# Compare file $1 to stdin content, ignoring provenance-header differences.
+# Returns 0 if the two are identical once provenance lines are normalized.
 bodies_match() {
   local existing="$1"
   local new_tmp
@@ -85,12 +93,18 @@ bodies_match() {
   cat > "$new_tmp"
   local result=1
   if [ -f "$existing" ]; then
-    if diff -q <(tail -n +2 "$existing") <(tail -n +2 "$new_tmp") >/dev/null 2>&1; then
+    if diff -q <(normalize_provenance < "$existing") <(normalize_provenance < "$new_tmp") >/dev/null 2>&1; then
       result=0
     fi
   fi
   rm -f "$new_tmp"
   return $result
+}
+
+# Stamp a kit source file's GENESIS_SOURCE_PLACEHOLDER (wherever it appears)
+# with the real source label and install date.
+stamp_provenance() {
+  sed "s/GENESIS_SOURCE_PLACEHOLDER/$SOURCE_LABEL, installed $TODAY/"
 }
 
 # ---------------------------------------------------------------------------
@@ -184,7 +198,7 @@ plan_managed_file() {
     echo "CREATE"
     return
   fi
-  if sed "1s/GENESIS_SOURCE_PLACEHOLDER/x/" "$src" 2>/dev/null | bodies_match "$dest"; then
+  if bodies_match "$dest" < "$src"; then
     echo "UPDATE (header only; content unchanged)"
   else
     echo "CONFLICT (installed copy differs from kit — left untouched)"
@@ -249,8 +263,7 @@ esac
 # .genesis/GENESIS.md
 case "$PLAN_GENESIS" in
   CREATE|UPDATE*)
-    sed "1s/GENESIS_SOURCE_PLACEHOLDER/$SOURCE_LABEL, installed $TODAY/" \
-      "$INSTALL_SRC/GENESIS.md" | atomic_write "$GENESIS_MD"
+    stamp_provenance < "$INSTALL_SRC/GENESIS.md" | atomic_write "$GENESIS_MD"
     info "wrote $GENESIS_MD"
     ;;
   *)
@@ -263,7 +276,7 @@ esac
 case "$PLAN_SKILL" in
   CREATE|UPDATE*)
     mkdir -p "$(dirname "$SKILL_MD")"
-    cat "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md" | atomic_write "$SKILL_MD"
+    stamp_provenance < "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md" | atomic_write "$SKILL_MD"
     info "wrote $SKILL_MD"
     ;;
   *)
