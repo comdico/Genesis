@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+# genesis — install/update the project-local Genesis working method.
+#
+# Usage:
+#   genesis init [--path DIR] [--check]
+#
+# See `genesis init --help` or the kit README for details.
+#
+# This script is the source of truth in the kit repo
+# (genesis-kit/bin/genesis). `genesis init` on a project's own machine is
+# installed by copying this file to ~/.local/bin/genesis — see the kit
+# README's "Install or update the command" section.
+
+set -euo pipefail
+
+KIT_HOME="${GENESIS_KIT_HOME:-$HOME/Documents/_Projects/Genesis/genesis-kit}"
+INSTALL_SRC="$KIT_HOME/install"
+
+MARKER_START="<!-- Genesis: managed block start"
+MARKER_END="<!-- Genesis: managed block end -->"
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+err() { printf 'genesis: %s\n' "$1" >&2; }
+info() { printf '%s\n' "$1"; }
+
+usage() {
+  cat <<'EOF'
+genesis init [--path DIR] [--check]
+
+Install or update the project-local Genesis working method in a Git project.
+
+  genesis init              Install/update in the current project (cwd's git root)
+  genesis init --path DIR   Install/update in DIR's git root instead of cwd
+  genesis init --check      Report installed state without writing anything
+  genesis init --help       Show this message
+
+Environment:
+  GENESIS_KIT_HOME   Path to the Genesis kit repo
+                      (default: ~/Documents/_Projects/Genesis/genesis-kit)
+EOF
+}
+
+# Find the git root for a starting directory. Fails loudly if not in a repo.
+find_git_root() {
+  local start="$1"
+  local root
+  if ! root=$(cd "$start" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null); then
+    return 1
+  fi
+  printf '%s\n' "$root"
+}
+
+kit_source_label() {
+  if [ -d "$KIT_HOME/.git" ]; then
+    local hash
+    hash=$(git -C "$KIT_HOME" rev-parse --short HEAD 2>/dev/null || echo "unknown")
+    printf 'commit %s' "$hash"
+  else
+    printf 'unversioned kit copy'
+  fi
+}
+
+# Atomically write $2 (content, via stdin) to path $1.
+atomic_write() {
+  local dest="$1"
+  local dir
+  dir=$(dirname "$dest")
+  mkdir -p "$dir"
+  local tmp
+  tmp="$dest.genesis-tmp.$$"
+  cat > "$tmp"
+  mv "$tmp" "$dest"
+}
+
+# Compare file $1 to stdin content, ignoring the first line of each (the
+# provenance header, which legitimately changes between kit versions).
+# Returns 0 if the bodies (everything after line 1) are identical.
+bodies_match() {
+  local existing="$1"
+  local new_tmp
+  new_tmp=$(mktemp)
+  cat > "$new_tmp"
+  local result=1
+  if [ -f "$existing" ]; then
+    if diff -q <(tail -n +2 "$existing") <(tail -n +2 "$new_tmp") >/dev/null 2>&1; then
+      result=0
+    fi
+  fi
+  rm -f "$new_tmp"
+  return $result
+}
+
+# ---------------------------------------------------------------------------
+# argument parsing
+# ---------------------------------------------------------------------------
+
+if [ $# -lt 1 ]; then
+  usage
+  exit 1
+fi
+
+SUBCOMMAND="$1"
+shift || true
+
+if [ "$SUBCOMMAND" != "init" ]; then
+  err "unknown command '$SUBCOMMAND' (only 'init' is supported)"
+  usage
+  exit 1
+fi
+
+TARGET_START="$PWD"
+CHECK_ONLY=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --path)
+      shift
+      [ $# -gt 0 ] || { err "--path requires a directory argument"; exit 1; }
+      TARGET_START="$1"
+      ;;
+    --check)
+      CHECK_ONLY=1
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      err "unknown argument '$1'"
+      usage
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+# ---------------------------------------------------------------------------
+# preconditions
+# ---------------------------------------------------------------------------
+
+if [ ! -d "$INSTALL_SRC" ]; then
+  err "kit not found at $KIT_HOME (set GENESIS_KIT_HOME to override)"
+  exit 1
+fi
+
+TARGET_ROOT=$(find_git_root "$TARGET_START") || {
+  err "'$TARGET_START' is not inside a Git project (no repository root found)"
+  exit 1
+}
+
+SOURCE_LABEL=$(kit_source_label)
+
+info "Genesis kit: $KIT_HOME ($SOURCE_LABEL)"
+info "Target project: $TARGET_ROOT"
+info ""
+
+# ---------------------------------------------------------------------------
+# plan: decide CREATE / UPDATE / SKIP / CONFLICT / EXISTS-UNTOUCHED for each
+# managed path, without writing anything yet.
+# ---------------------------------------------------------------------------
+
+CLAUDE_MD="$TARGET_ROOT/CLAUDE.md"
+GENESIS_MD="$TARGET_ROOT/.genesis/GENESIS.md"
+PROJECT_MD="$TARGET_ROOT/.genesis/PROJECT.md"
+SKILL_MD="$TARGET_ROOT/.claude/skills/genesis-wrap-up/SKILL.md"
+
+plan_claude_md() {
+  if [ ! -f "$CLAUDE_MD" ]; then
+    echo "CREATE"
+  elif grep -qF "$MARKER_START" "$CLAUDE_MD" 2>/dev/null; then
+    echo "SKIP (managed block already present)"
+  else
+    echo "UPDATE (append managed block; existing content preserved)"
+  fi
+}
+
+plan_managed_file() {
+  local dest="$1"
+  local src="$2"
+  if [ ! -f "$dest" ]; then
+    echo "CREATE"
+    return
+  fi
+  if sed "1s/GENESIS_SOURCE_PLACEHOLDER/x/" "$src" 2>/dev/null | bodies_match "$dest"; then
+    echo "UPDATE (header only; content unchanged)"
+  else
+    echo "CONFLICT (installed copy differs from kit — left untouched)"
+  fi
+}
+
+plan_project_md() {
+  if [ ! -f "$PROJECT_MD" ]; then
+    echo "CREATE (skeleton — fill in before relying on it)"
+  else
+    echo "SKIP (project-owned; genesis init never overwrites this)"
+  fi
+}
+
+PLAN_CLAUDE=$(plan_claude_md)
+PLAN_GENESIS=$(plan_managed_file "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md")
+PLAN_SKILL=$(plan_managed_file "$SKILL_MD" "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md")
+PLAN_PROJECT=$(plan_project_md)
+
+info "Plan:"
+info "  CLAUDE.md                              -> $PLAN_CLAUDE"
+info "  .genesis/GENESIS.md                    -> $PLAN_GENESIS"
+info "  .genesis/PROJECT.md                    -> $PLAN_PROJECT"
+info "  .claude/skills/genesis-wrap-up/SKILL.md -> $PLAN_SKILL"
+info ""
+
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  info "(--check: no files written)"
+  case "$PLAN_GENESIS$PLAN_SKILL" in
+    *CONFLICT*) exit 3 ;;
+    *) exit 0 ;;
+  esac
+fi
+
+# ---------------------------------------------------------------------------
+# apply
+# ---------------------------------------------------------------------------
+
+CONFLICTS=0
+TODAY=$(date +%Y-%m-%d)
+
+# CLAUDE.md
+case "$PLAN_CLAUDE" in
+  CREATE)
+    cat "$INSTALL_SRC/CLAUDE.md.block" | atomic_write "$CLAUDE_MD"
+    info "wrote $CLAUDE_MD"
+    ;;
+  UPDATE*)
+    tmp=$(mktemp)
+    cat "$CLAUDE_MD" > "$tmp"
+    printf '\n' >> "$tmp"
+    cat "$INSTALL_SRC/CLAUDE.md.block" >> "$tmp"
+    cat "$tmp" | atomic_write "$CLAUDE_MD"
+    rm -f "$tmp"
+    info "updated $CLAUDE_MD (existing content preserved, block appended)"
+    ;;
+  *)
+    info "left $CLAUDE_MD untouched"
+    ;;
+esac
+
+# .genesis/GENESIS.md
+case "$PLAN_GENESIS" in
+  CREATE|UPDATE*)
+    sed "1s/GENESIS_SOURCE_PLACEHOLDER/$SOURCE_LABEL, installed $TODAY/" \
+      "$INSTALL_SRC/GENESIS.md" | atomic_write "$GENESIS_MD"
+    info "wrote $GENESIS_MD"
+    ;;
+  *)
+    info "left $GENESIS_MD untouched (locally customized — see CONFLICT above)"
+    CONFLICTS=1
+    ;;
+esac
+
+# .claude/skills/genesis-wrap-up/SKILL.md
+case "$PLAN_SKILL" in
+  CREATE|UPDATE*)
+    mkdir -p "$(dirname "$SKILL_MD")"
+    cat "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md" | atomic_write "$SKILL_MD"
+    info "wrote $SKILL_MD"
+    ;;
+  *)
+    info "left $SKILL_MD untouched (locally customized — see CONFLICT above)"
+    CONFLICTS=1
+    ;;
+esac
+
+# .genesis/PROJECT.md
+case "$PLAN_PROJECT" in
+  CREATE*)
+    cat "$INSTALL_SRC/PROJECT.md.template" | atomic_write "$PROJECT_MD"
+    info "wrote $PROJECT_MD (skeleton — fill in project-specific context)"
+    ;;
+  *)
+    info "left $PROJECT_MD untouched (project-owned)"
+    ;;
+esac
+
+info ""
+info "Next steps:"
+info "  1. If .genesis/PROJECT.md was just created, fill it in before relying on it."
+info "  2. Run 'claude' from $TARGET_ROOT — CLAUDE.md now imports the Genesis method automatically."
+if [ "$CONFLICTS" -eq 1 ]; then
+  info ""
+  info "One or more installed files differ from the kit and were left untouched — review them by hand."
+  exit 3
+fi
+
+exit 0

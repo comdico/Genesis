@@ -1,0 +1,42 @@
+# Project context
+
+<!--
+This file is created once by `genesis init` and never overwritten by it
+afterward — it is yours to write and keep current. Fill in every section
+below with real, current information; delete this comment once you have.
+Keep it concise: this is a map to the live files, not a replacement for
+reading them. See .genesis/GENESIS.md for how it's used.
+-->
+
+## Purpose
+
+<!-- One or two sentences: what this project is and why it exists. -->
+
+## Current workstream
+
+<!-- What is actually being worked on right now, in one or two sentences. -->
+
+## Key directories
+
+<!-- The handful of paths someone would actually need to know to work here. -->
+
+## Canonical external sources
+
+<!-- Anything authoritative that lives outside this repository — another
+repo, a vault, a docs site — and, if relevant, when it must actually be read
+rather than summarized from memory. -->
+
+## Verification commands
+
+<!-- The real, current commands that prove a change works: build, test,
+lint, preview. Not aspirational ones — what actually runs today. -->
+
+## Constraints
+
+<!-- Anything a change here must not violate: architectural boundaries,
+approval requirements, things that must never happen automatically. -->
+
+## Branch and workflow notes
+
+<!-- Current branch conventions, if any, and anything else session-relevant
+that doesn't fit above. -->

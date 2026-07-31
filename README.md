@@ -1,39 +1,101 @@
-# Genesis kit — repo-side process files
+# Genesis kit
 
-Companion to the Genesis Confluence space (GEN):
-https://comdico.atlassian.net/wiki/spaces/GEN/
+Genesis is a lightweight, git-native working method for production projects
+with Claude. It is a separate method from BMAD — a project uses one or the
+other, never both, and this kit does not manage that choice.
 
-## Install (per project repo)
+## Install or update the command
 
-1. Copy `.claude/` into the repo root. Claude Code auto-discovers the skills.
-2. Copy `CLAUDE.md` into the repo root and fill in every `[BRACKETED]` value —
-   especially the Confluence cloud ID and page IDs (create the project's
-   Current State and Locked Decision Log pages first by copying them from the
-   GEN space; the page ID is in each page's URL).
-3. Give `codex-tester-prompt.md` to your Codex mini agent as its standing
-   instructions (it is not a Claude Code skill).
+```bash
+cp bin/genesis ~/.local/bin/genesis
+chmod +x ~/.local/bin/genesis
+```
 
-## The loop
+Run that again any time `bin/genesis` changes in this repo — there is no
+separate updater; re-copying is the update. `~/.local/bin` must be on your
+`PATH` (it already is if `claude` itself resolves from your normal shell).
 
-orient → decide → work → verify-handoff → record
+## Adopt Genesis in a project
 
-- orient: start of every session, loads Confluence/Jira state
-- decide: decision manifest approved before any code (the no-user-stories gate)
-- work: implementation rules; scope = change spec
-- verify-handoff: writes the brief, hands ticket to Codex mini
-- record: rewrites Current State; session isn't over until this runs
+```bash
+cd /path/to/project
+genesis init
+claude
+```
 
-## Maintaining the process
+`genesis init` installs or updates the minimum project-local files Claude
+needs, committed with the project itself:
 
-The source of truth for these skill files is the repo. When you improve one,
-also update the human-readable mirror in the GEN space so the playbook and the
-skills never disagree. Process improvements go to GEN and to this kit — never
-only into one project.
+- `CLAUDE.md` at the project root — created if missing, or updated with a
+  small, clearly marked block appended to whatever is already there. Existing
+  content is never removed or reordered.
+- `.genesis/GENESIS.md` — the Genesis working method itself: the eight-step
+  working cycle and what it deliberately leaves out. Identical across every
+  project that adopts Genesis.
+- `.genesis/PROJECT.md` — created once, as a skeleton, then left alone by
+  every future `genesis init` run. This is where the project's own facts go:
+  purpose, key directories, canonical external sources, real verification
+  commands, constraints. Fill it in after the first `genesis init`; keep it
+  current by hand.
+- `.claude/skills/genesis-wrap-up/SKILL.md` — the one skill in this kit,
+  triggered by end-of-session language ("done", "wrapping up", and similar).
+  It runs the verification/reporting/commit half of the working cycle.
 
-## Notes
+Because `CLAUDE.md` is loaded automatically at the start of every Claude Code
+session, and it in turn imports `.genesis/GENESIS.md` and
+`.genesis/PROJECT.md`, **launching `claude` from an adopted project is
+enough** — there is no bootstrap prompt to paste.
 
-That's the full kit. Inside: CLAUDE.md (the constitution template — fill in the bracketed cloud ID, page IDs, and Jira key per project), the five skills under .claude/skills/ (orient, decide, work, verify-handoff, record), codex-tester-prompt.md (the standing instructions for your Codex mini agent — it's deliberately not a Claude Code skill, since it runs on the other side), and a README with install steps.
+Run `genesis init` again any time to check for kit updates. It is always
+safe to re-run:
 
-A few design choices baked in that you should know about. The skill descriptions are written "pushy" on purpose — orient triggers even on "continue where we left off," and record triggers on "I'm done" or "wrapping up" — because under-triggering is the common failure mode, and your whole system depends on those two running every session. The decide skill contains the interrupt rule as its own named section, since that mid-work moment is exactly where debt was getting buried. And the tester prompt includes a COULD NOT RUN verdict with an explicit "don't improvise a workaround" rule — that's what turns a confused mini-model from a false-positive machine into a brief-quality detector, per the verify-handoff skill's closing rule: an unrunnable brief is the builder's defect, not the tester's.
+- Nothing already committed is silently overwritten.
+- If an installed file (`.genesis/GENESIS.md` or the skill file) has been
+  hand-edited and no longer matches the kit, `genesis init` reports it as a
+  conflict and leaves it untouched rather than guessing which version to
+  keep.
+- `.genesis/PROJECT.md` is never touched after its first creation — it is
+  the project's own file.
 
-Your system is now codified end to end: the Genesis space holds the eight-phase playbook and templates for starting projects, and this kit holds the session loop for running them. When you install it into the two site repos and run your first orient → record cycle, you'll find the rough edges fast — bring them back here or fold fixes into GEN and the kit together, per the README's rule that process improvements never live in only one place.
+Check installed state without writing anything:
+
+```bash
+genesis init --check
+```
+
+`genesis` reads the kit from `~/Documents/_Projects/Genesis/genesis-kit` by
+default; set `GENESIS_KIT_HOME` to point elsewhere. A project that has
+already run `genesis init` keeps working even if the kit repository is later
+unavailable — the installed files are real copies, not links back to it.
+
+## The working method
+
+See `install/GENESIS.md` for the actual content installed into a project —
+that file, not this README, is the canonical description of the working
+cycle. In short: read context, state the intended result (including any
+technical choice, stated in the open, before implementing), trace
+consequences, implement the smallest coherent change, verify for real,
+adversarially check likely failure modes, report honestly what's proven
+versus inferred versus unverified, and commit only the intended change when
+authorized. No tickets, no external wiki, no separate approval gate, no
+verification hand-off to another agent.
+
+## `legacy/`
+
+The original Genesis design — a five-skill loop (`orient` → `decide` →
+`work` → `verify-handoff` → `record`) built around Confluence as external
+memory, Jira as the ticket system, and a separate Codex-mini agent verifying
+work through Jira comments — is preserved under `legacy/`, not deleted. It
+was fully drafted but never actually installed anywhere. See
+`legacy/README.md` for what it is, why it moved, and which of its ideas
+carried forward into the current model. `genesis init` does not install from
+`legacy/`; adopt it by hand if a project genuinely has that heavier
+infrastructure (a real Jira ticket flow, a live Confluence space, a
+configured low-cost tester agent) already in place and wants that discipline.
+
+## Maintaining the kit
+
+The source of truth for `install/` is this repo. When you improve
+`GENESIS.md` or the wrap-up skill, projects pick up the change the next time
+someone runs `genesis init` there — it will either apply cleanly or report a
+conflict if that project customized its copy.
