@@ -1321,7 +1321,655 @@ ALL_TESTS=(
   test_commands_and_verification_are_project_facts
   test_filled_project_map_survives_template_change
   test_core_states_the_project_map_contract
+
+  # Phase 5: explicit parent/child project links
+  test_project_without_links_reports_none
+  test_mutual_link_is_confirmed_from_both_sides
+  test_parent_listing_without_child_consent_is_unconfirmed
+  test_child_consent_without_parent_listing_is_unconfirmed
+  test_unreadable_link_target_is_unavailable
+  test_declared_path_holding_another_project_is_mismatch
+  test_moved_child_never_silently_relinks
+  test_child_cannot_declare_two_parents
+  test_absolute_locator_needs_no_special_semantics
+  test_nesting_alone_creates_no_link
+  test_removing_link_files_removes_the_relationship_cleanly
+  test_genesis_init_never_writes_link_files
+  test_link_model_introduces_no_status_fields
+  test_linking_inherits_nothing_into_the_child
+  test_core_states_link_topology_without_inheritance
+  test_contradictory_self_identity_resolves_nothing
+  test_duplicate_child_ids_are_refused
+  test_repeated_identity_fields_fail_safely
 )
+
+# ---------------------------------------------------------------------------
+# Phase 5: explicit parent/child project links
+# ---------------------------------------------------------------------------
+
+# Two adopted sibling projects, neither declaring anything about the other.
+link_pair() {
+  local kit="$1" parent="$2" child="$3"
+  new_kit "$kit"
+  new_project "$parent"
+  new_project "$child"
+  run_genesis "$kit" "$parent"
+  assert_rc 0
+  run_genesis "$kit" "$child"
+  assert_rc 0
+}
+
+test_project_without_links_reports_none() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+
+  # An ordinary project is the overwhelming majority case: it declares
+  # nothing, is asked nothing, and neither file is created for it.
+  assert_out_contains "none declared"
+  assert_file_absent "$proj/.genesis/CHILDREN.md"
+  assert_file_absent "$proj/.genesis/PARENT.md"
+}
+
+test_mutual_link_is_confirmed_from_both_sides() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  write_children "$parent" pm alpha "../child"
+  write_parent_link "$child" alpha pm "../parent"
+
+  # Both halves declare it and the ids agree, so both sides see one link.
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "identity" "pm"
+  assert_link "child alpha" "LINKED"
+
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_link "identity" "alpha"
+  assert_link "parent pm" "LINKED"
+
+  # A relationship is the projects' business: it never moves the exit code.
+  assert_out_contains "Summary: CURRENT"
+}
+
+test_parent_listing_without_child_consent_is_unconfirmed() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  # The parent claims a child that has said nothing. Conscription by
+  # assertion is exactly what mutual declaration exists to prevent.
+  write_children "$parent" pm alpha "../child"
+
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "UNCONFIRMED"
+
+  # And the named project learns nothing at all from being named.
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains "none declared"
+  assert_file_absent "$child/.genesis/PARENT.md"
+}
+
+test_child_consent_without_parent_listing_is_unconfirmed() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  # The far side is a real Genesis project with a registry that simply does
+  # not list this one. Consent alone is not a relationship either.
+  write_children "$parent" pm other "../nowhere"
+  write_parent_link "$child" alpha pm "../parent"
+
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_link "parent pm" "UNCONFIRMED"
+}
+
+test_unreadable_link_target_is_unavailable() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  write_children "$parent" pm alpha "../child"
+  write_parent_link "$child" alpha pm "../parent"
+
+  # A path that exists but cannot be read right now is not evidence that the
+  # child is gone, and must not be reported as though it were.
+  chmod 000 "$child"
+  run_genesis "$kit" "$parent" --check
+  chmod 755 "$child"
+
+  assert_rc 0
+  assert_link "child alpha" "UNAVAILABLE"
+  assert_out_lacks "BROKEN"
+}
+
+test_declared_path_holding_another_project_is_mismatch() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  write_children "$parent" pm alpha "../child"
+  # The project at that path is a consenting Genesis project — just not the
+  # one that was registered.
+  write_parent_link "$child" someone-else pm "../parent"
+
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "MISMATCH"
+  assert_out_contains 'holds project "someone-else"'
+  assert_out_lacks "LINKED"
+}
+
+test_moved_child_never_silently_relinks() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  write_children "$parent" pm alpha "../child"
+  write_parent_link "$child" alpha pm "../parent"
+  run_genesis "$kit" "$parent" --check
+  assert_link "child alpha" "LINKED"
+
+  # The registered project moves away, and an unrelated project takes its
+  # place — same path, same consent, different identity. The stale locator
+  # must not attach to whoever is standing there now.
+  mv "$child" "$TEST_DIR/moved"
+  local intruder="$TEST_DIR/child"
+  new_project "$intruder"
+  run_genesis "$kit" "$intruder"
+  assert_rc 0
+  write_parent_link "$intruder" intruder pm "../parent"
+
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "MISMATCH"
+  assert_out_lacks "LINKED"
+
+  # A locator pointing at nothing at all is broken, and is never repaired by
+  # searching for the project that used to be there.
+  rm -rf "$intruder"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "BROKEN"
+  assert_out_lacks "LINKED"
+
+  # The report says where the child was declared to be, and nothing about
+  # where a project of that name actually is now — finding that out would
+  # mean scanning, and a repaired locator is a guess.
+  local report
+  report=$(link_report)
+  case "$report" in
+    *moved*) fail "the link report named the project's new location" "$report" ;;
+  esac
+  case "$report" in
+    *"declared at ../child"*) ;;
+    *) fail "the link report does not name the declared locator" "$report" ;;
+  esac
+}
+
+test_child_cannot_declare_two_parents() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+  write_children "$parent" pm alpha "../child"
+
+  # A second parent, however it is spelled, is not a thing a child can have.
+  mkdir -p "$child/.genesis"
+  cat > "$child/.genesis/PARENT.md" <<'LINK'
+# Participation
+
+```
+project_id: alpha
+parent_id: pm
+parent_path: ../parent
+```
+
+```
+project_id: alpha
+parent_id: other
+parent_path: ../other
+```
+LINK
+
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains "exactly one parent"
+  assert_out_lacks "LINKED"
+
+  # The same in one block, as a repeated field, is refused too.
+  cat > "$child/.genesis/PARENT.md" <<'LINK'
+```
+project_id: alpha
+parent_id: pm
+parent_path: ../parent
+parent_id: other
+```
+LINK
+
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains 'duplicate "parent_id"'
+  assert_out_lacks "LINKED"
+
+  # And an unusable declaration is never read as consent by the other side.
+  run_genesis "$kit" "$parent" --check
+  assert_link "child alpha" "UNCONFIRMED"
+}
+
+test_absolute_locator_needs_no_special_semantics() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent"
+  local child="$TEST_DIR/elsewhere/on-another-volume"
+  new_kit "$kit"
+  new_project "$parent"
+  new_project "$child"
+  run_genesis "$kit" "$parent"
+  assert_rc 0
+  run_genesis "$kit" "$child"
+  assert_rc 0
+
+  # A locator is a path. Nothing about the shape of it, or where it leads,
+  # changes how the relationship is judged.
+  write_children "$parent" pm far "$child"
+  write_parent_link "$child" far pm "$parent"
+
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child far" "LINKED"
+
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_link "parent pm" "LINKED"
+}
+
+test_nesting_alone_creates_no_link() {
+  local kit="$TEST_DIR/kit" outer="$TEST_DIR/outer"
+  new_kit "$kit"
+  new_project "$outer"
+  run_genesis "$kit" "$outer"
+  assert_rc 0
+
+  local inner="$outer/inner"
+  new_project "$inner"
+  run_genesis "$kit" "$inner"
+  assert_rc 0
+
+  # One adopted project physically inside another, with no link files. The
+  # containing project is not a parent and the contained one is not a child,
+  # and no amount of nesting changes that.
+  assert_out_contains "none declared"
+  assert_file_absent "$inner/.genesis/PARENT.md"
+  assert_file_absent "$outer/.genesis/CHILDREN.md"
+
+  run_genesis "$kit" "$outer" --check
+  assert_rc 0
+  assert_out_contains "none declared"
+  assert_out_lacks "LINKED"
+  assert_out_lacks "child "
+}
+
+test_removing_link_files_removes_the_relationship_cleanly() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  write_children "$parent" pm alpha "../child"
+  write_parent_link "$child" alpha pm "../parent"
+  run_genesis "$kit" "$parent" --check
+  assert_link "child alpha" "LINKED"
+
+  local child_map_before parent_map_before
+  child_map_before=$(digest "$child/.genesis/PROJECT.md")
+  parent_map_before=$(digest "$parent/.genesis/PROJECT.md")
+
+  # Withdrawing consent deactivates the link from both sides at once, and the
+  # surviving half is inert rather than authoritative.
+  rm "$child/.genesis/PARENT.md"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "UNCONFIRMED"
+
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains "none declared"
+
+  # Removing the other half leaves two ordinary projects, both intact.
+  rm "$parent/.genesis/CHILDREN.md"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_out_contains "none declared"
+
+  assert_unchanged "$child/.genesis/PROJECT.md" "$child_map_before"
+  assert_unchanged "$parent/.genesis/PROJECT.md" "$parent_map_before"
+  run_genesis "$kit" "$child"
+  assert_rc 0
+  run_genesis "$kit" "$parent"
+  assert_rc 0
+}
+
+test_genesis_init_never_writes_link_files() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  write_children "$parent" pm alpha "../child"
+  write_parent_link "$child" alpha pm "../parent"
+  local c_before p_before
+  c_before=$(digest "$parent/.genesis/CHILDREN.md")
+  p_before=$(digest "$child/.genesis/PARENT.md")
+
+  # Topology is project-authored. A writing run must leave it byte for byte
+  # as the project wrote it — no reformatting, no re-stamping, no repair.
+  run_genesis "$kit" "$parent"
+  assert_rc 0
+  run_genesis "$kit" "$child"
+  assert_rc 0
+  assert_unchanged "$parent/.genesis/CHILDREN.md" "$c_before"
+  assert_unchanged "$child/.genesis/PARENT.md" "$p_before"
+
+  # Nor are they ever created, so their absence always means "no relationship"
+  # rather than "not filled in yet".
+  local plain="$TEST_DIR/plain"
+  new_project "$plain"
+  run_genesis "$kit" "$plain"
+  assert_rc 0
+  assert_file_absent "$plain/.genesis/CHILDREN.md"
+  assert_file_absent "$plain/.genesis/PARENT.md"
+  assert_file_absent "$kit/install/CHILDREN.md.template"
+  assert_file_absent "$kit/install/PARENT.md.template"
+}
+
+test_link_model_introduces_no_status_fields() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+  write_parent_link "$child" alpha pm "../parent"
+
+  # Registration records topology. A field carrying live state is refused
+  # rather than stored, so the registry cannot quietly become a tracker.
+  local field
+  for field in status progress phase priority health focus next_action; do
+    mkdir -p "$parent/.genesis"
+    cat > "$parent/.genesis/CHILDREN.md" <<LINK
+\`\`\`
+project_id: pm
+\`\`\`
+
+\`\`\`
+id: alpha
+path: ../child
+$field: whatever
+\`\`\`
+LINK
+    run_genesis "$kit" "$parent" --check
+    assert_rc 0
+    assert_out_contains "unrecognized field \"$field\""
+    assert_out_lacks "LINKED"
+  done
+
+  # The optional pointers are not state and are not refused: they say where a
+  # child's live work is, and are shown verbatim rather than interpreted.
+  mkdir -p "$parent/.genesis"
+  cat > "$parent/.genesis/CHILDREN.md" <<'LINK'
+```
+project_id: pm
+```
+
+```
+id: alpha
+path: ../child
+tracker: the issue tracker for that repository
+depends_on: some-other-child
+```
+LINK
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "LINKED"
+  assert_out_contains "live work tracked in the issue tracker for that repository"
+  assert_out_contains "depends on some-other-child"
+
+  # And the always-loaded working method names no such thing either.
+  local core="$parent/.genesis/GENESIS.md"
+  for field in 'current focus' 'next action' 'current workstream' 'percent complete' \
+               'dormant' 'roadmap'; do
+    assert_text_not_matches "$core" "$field" "live-state vocabulary ('$field')"
+  done
+}
+
+test_linking_inherits_nothing_into_the_child() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  local plain="$TEST_DIR/plain"
+  link_pair "$kit" "$parent" "$child"
+  new_project "$plain"
+  run_genesis "$kit" "$plain"
+  assert_rc 0
+
+  # A parent with real content of its own, including a skill it invented.
+  printf '# Parent context\n\nPORTFOLIO-WIDE-RULE: never deploy on a Friday.\n' \
+    > "$parent/.genesis/PROJECT.md"
+  mkdir -p "$parent/skills/release-readiness"
+  printf -- '---\nname: release-readiness\n---\n\nParent skill body.\n' \
+    > "$parent/skills/release-readiness/SKILL.md"
+
+  write_children "$parent" pm alpha "../child"
+  write_parent_link "$child" alpha pm "../parent"
+
+  run_genesis "$kit" "$child"
+  assert_rc 0
+  assert_link "parent pm" "LINKED"
+
+  # The linked child is installed exactly as a standalone project is: same
+  # files, the plain project map, and no trace of anything the parent holds.
+  local child_files plain_files
+  child_files=$(cd "$child" && find .genesis .claude .agents -type f ! -name PARENT.md | sort)
+  plain_files=$(cd "$plain" && find .genesis .claude .agents -type f | sort)
+  [ "$child_files" = "$plain_files" ] \
+    || fail "a linked child received a different file set than a standalone project" \
+      "$(diff <(printf '%s\n' "$plain_files") <(printf '%s\n' "$child_files") || true)"
+  assert_files_identical "$child/.genesis/PROJECT.md" "$plain/.genesis/PROJECT.md"
+  assert_file_lacks "$child/.genesis/PROJECT.md" "PORTFOLIO-WIDE-RULE"
+  assert_file_absent "$child/.claude/skills/release-readiness/SKILL.md"
+  assert_file_absent "$child/.agents/skills/release-readiness/SKILL.md"
+
+  # An opt-in surface would be the first step toward inheritance, so a child
+  # that tries to accept something is told plainly that nothing is on offer.
+  mkdir -p "$child/.genesis"
+  cat > "$child/.genesis/PARENT.md" <<'LINK'
+```
+project_id: alpha
+parent_id: pm
+parent_path: ../parent
+accepts: release-readiness
+```
+LINK
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains "nothing is inherited"
+  assert_out_lacks "LINKED"
+}
+
+test_core_states_link_topology_without_inheritance() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local core="$proj/.genesis/GENESIS.md"
+
+  # Core has to carry the topology rules, because an agent needs them before
+  # it knows whether this project has a link at all.
+  assert_file_contains "$core" ".genesis/CHILDREN.md"
+  assert_file_contains "$core" ".genesis/PARENT.md"
+  assert_text_matches "$core" 'both of them declare it|both halves|mutual' \
+    "that a link needs both sides"
+  assert_text_matches "$core" 'project ids .*agree|ids .*agree' \
+    "that the recorded ids must agree"
+  assert_text_matches "$core" 'sits inside another|nesting|directory' \
+    "that physical arrangement creates nothing"
+  assert_text_matches "$core" 'no rule, command, constraint, authority, or skill|nothing is inherited' \
+    "that nothing crosses the link"
+  assert_text_matches "$core" "read that project's own|go there and read" \
+    "that a child's own files must be read before acting there"
+
+  # But the parent/child procedure must not swell the always-loaded file: the
+  # cross-project sequence is stated, not enumerated as a checklist.
+  assert_file_not_matches "$core" 'adversarial|honesty gate' \
+    "the wrap-up procedure duplicated into core"
+  local n
+  n=$(awk '/^## Linked projects/ { p = 1 } p' "$core" | wc -l | tr -d ' ')
+  [ "$n" -le 40 ] || fail "the linked-projects section has grown into a procedure ($n lines)"
+}
+
+test_contradictory_self_identity_resolves_nothing() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+
+  # A project that is both a child and a parent must say the same thing about
+  # itself in both files. Here it does not.
+  write_parent_link "$child" alpha pm "../parent"
+  write_children "$child" contradiction grandchild "../nowhere"
+  write_children "$parent" pm alpha "../child"
+
+  # On its own run: reported as a contradiction, and no link is resolved in
+  # either direction — neither value is adopted as the project's identity.
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains "must agree in both files"
+  assert_out_contains 'says "alpha"'
+  assert_out_contains 'says "contradiction"'
+  assert_out_lacks "LINKED"
+
+  local report
+  report=$(link_report)
+  case "$report" in
+    *"-> alpha"*|*"-> contradiction"*)
+      fail "an ambiguous identity was adopted anyway" "$report" ;;
+  esac
+  case "$report" in
+    *"parent pm"*) fail "a link was resolved from an ambiguous identity" "$report" ;;
+  esac
+
+  # And from the far side: a stranger must not settle the contradiction by
+  # picking whichever of the two files happens to suit the link it wants.
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "UNCONFIRMED"
+  assert_out_contains "no single identity"
+  assert_out_lacks "LINKED"
+
+  # Made consistent, the same two files link normally.
+  write_children "$child" alpha grandchild "../nowhere"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "LINKED"
+}
+
+test_duplicate_child_ids_are_refused() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+  write_parent_link "$child" alpha pm "../parent"
+
+  # One id listed twice makes "the child called alpha" ambiguous, so the
+  # registry is refused whole rather than resolved to one of the entries.
+  write_children "$parent" pm alpha "../child" alpha "../elsewhere"
+
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_out_contains 'child "alpha" is listed more than once'
+  assert_out_lacks "LINKED"
+  local report
+  report=$(link_report)
+  case "$report" in
+    *"child alpha"*) fail "an ambiguous child entry was resolved anyway" "$report" ;;
+  esac
+
+  # The same holds when the duplicate entries point at the same place: the
+  # ambiguity is in the registry, not in where the paths lead.
+  write_children "$parent" pm alpha "../child" alpha "../child"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_out_contains 'listed more than once'
+  assert_out_lacks "LINKED"
+
+  # Distinct ids at the same path are not ambiguous and are left alone.
+  write_children "$parent" pm alpha "../child" beta "../child"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "LINKED"
+  assert_link "child beta" "MISMATCH"
+}
+
+test_repeated_identity_fields_fail_safely() {
+  local kit="$TEST_DIR/kit" parent="$TEST_DIR/parent" child="$TEST_DIR/child"
+  link_pair "$kit" "$parent" "$child"
+  write_parent_link "$child" alpha pm "../parent"
+  mkdir -p "$parent/.genesis"
+
+  # Two identity blocks. Neither is "the" identity, so the file is refused.
+  cat > "$parent/.genesis/CHILDREN.md" <<'LINK'
+```
+project_id: first-name
+```
+
+```
+project_id: second-name
+```
+
+```
+id: alpha
+path: ../child
+```
+LINK
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_out_contains "exactly one identity block"
+  assert_out_lacks "LINKED"
+  local report
+  report=$(link_report)
+  case "$report" in
+    *first-name*|*second-name*)
+      fail "one of two competing identities was adopted" "$report" ;;
+  esac
+
+  # The same field repeated inside one block is caught earlier, by the parser.
+  cat > "$parent/.genesis/CHILDREN.md" <<'LINK'
+```
+project_id: first-name
+project_id: second-name
+```
+
+```
+id: alpha
+path: ../child
+```
+LINK
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_out_contains 'duplicate "project_id"'
+  assert_out_lacks "LINKED"
+  report=$(link_report)
+  case "$report" in
+    *first-name*|*second-name*)
+      fail "a repeated identity field resolved to one of its values" "$report" ;;
+  esac
+
+  # A child's own identity is held to the same rule.
+  cat > "$child/.genesis/PARENT.md" <<'LINK'
+```
+project_id: alpha
+project_id: beta
+parent_id: pm
+parent_path: ../parent
+```
+LINK
+  run_genesis "$kit" "$child" --check
+  assert_rc 0
+  assert_out_contains 'duplicate "project_id"'
+  assert_out_lacks "LINKED"
+
+  # An unusable identity is never read as consent by the other side either.
+  write_children "$parent" pm alpha "../child"
+  run_genesis "$kit" "$parent" --check
+  assert_rc 0
+  assert_link "child alpha" "UNCONFIRMED"
+  assert_out_lacks "LINKED"
+}
 
 # ---------------------------------------------------------------------------
 # runner

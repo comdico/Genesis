@@ -405,6 +405,123 @@ pointed at `.genesis/GENESIS.md` and `.genesis/PROJECT.md` by hand — they are
 plain, tool-neutral Markdown — but `genesis init` does not manage an entry
 point for it.
 
+## Parent and child projects
+
+A **parent** is an ordinary Genesis project whose subject happens to be
+coordinating other projects. It is not a mode, a project type, or a separate
+install: there is no `genesis init --parent`, no dashboard, no service, and no
+database. Being a parent means one extra file exists.
+
+Two optional, project-owned files carry the whole model. Neither is created by
+`genesis init`, neither ships as a template, and both are absent from an
+ordinary project — their absence always means "no relationship", never "not
+filled in yet".
+
+| File | In | Holds |
+|---|---|---|
+| `.genesis/CHILDREN.md` | a parent | its own project id, and one block per registered child: `id` and `path` |
+| `.genesis/PARENT.md` | a child | its own project id, and the one parent it consents to: `parent_id` and `parent_path` |
+
+Both are plain Markdown. Prose outside the fenced blocks is yours; the fenced
+blocks carry `key: value` records:
+
+````markdown
+# Child projects
+
+```
+project_id: acme-portfolio
+```
+
+```
+id:   web-client
+path: ../web-client
+```
+````
+
+### Registration is mutual, and identity is an id
+
+**A relationship exists only when both files declare it and the project ids
+they record agree.** Either half alone does nothing:
+
+- a parent that lists a project which has not consented has not acquired a
+  child — otherwise any directory could conscript any repository;
+- a child that names a parent which does not list it has not joined one.
+
+The **`path` is a hint for finding the other side; the `id` is the identity.**
+That is what makes a stale locator fail loudly instead of quietly attaching to
+whatever now sits at that path.
+
+**Nothing is ever inferred.** Not from directory nesting, not from path
+spelling, not from a repository's name, not from shared terminology, and never
+from scanning the filesystem. A Genesis project inside another Genesis
+project's directory is simply two unrelated projects. The only inputs to
+resolution are those two files and the locators they record — no third file
+and no outside system is consulted.
+
+### Link states
+
+Every `genesis init` run reports each declared link, in both directions:
+
+| State | Means |
+|---|---|
+| `LINKED` | Both halves declare it and the ids agree. |
+| `UNCONFIRMED` | Only one side declares it, or the far side names someone else. Inert, and reported at both ends. |
+| `BROKEN` | The declared path is not a Genesis project. Never repaired by searching for where the project went. |
+| `MISMATCH` | That path holds a Genesis project with a different id — the silent-redirect case, caught. |
+| `UNAVAILABLE` | The path cannot be read right now. Held distinct from `BROKEN`: an unreadable project is not an absent one. |
+
+Reporting is read-only and **never affects the exit code**. A relationship
+between projects is not a condition of installing the kit, so the codes in
+[Checking installed state](#checking-installed-state) keep meaning exactly
+what they meant before.
+
+```bash
+genesis init --check     # report installed state and every declared link
+```
+
+### Nothing is inherited
+
+**No rule, command, constraint, authority, or skill crosses a link.** A
+child's `.genesis/PROJECT.md` remains the whole of its own context, and a
+session in a child never loads a parent's. Knowing a parent exists tells an
+agent where it is — that is topology, not policy.
+
+A child has at most one parent. Shared constraints, shared skills, and any
+opt-in mechanism are deliberately **not** part of this version; a child that
+tries to accept something is told plainly that nothing is on offer, rather
+than silently receiving nothing.
+
+### No status tracking
+
+Registration records topology only. There is no status, priority, phase,
+progress, focus, or next-action field, and one written into a link file is
+refused rather than stored — the same decision, for the same reason, as
+[the project map's](#the-project-map-genesisprojectmd) absent live-state
+fields. **Registration is the only status:** a project a parent coordinates is
+registered, and one it does not, is not.
+
+A parent that needs to know what is actually happening in a child follows its
+pointers to the systems that hold live work, which stay current by themselves.
+
+### Moving from a parent into a child
+
+The parent's registry says where a child is, not what is true inside it — the
+same relationship `.genesis/PROJECT.md` has to the sources it points at. So an
+agent working from a parent:
+
+1. resolves the link explicitly, and stops if it is not `LINKED`;
+2. goes to the child and reads **that project's own** `.genesis/GENESIS.md`
+   and `.genesis/PROJECT.md`, and whatever they name as authoritative;
+3. works there under that project's commands, verification, and constraints —
+   not the ones it arrived with.
+
+Where work genuinely spans several children, each is finished and verified
+before the next is started, each repository keeps its own state and commit
+boundaries, and partial completion is reported honestly per project. There is
+no orchestration layer, no cross-project transaction, and no rollback across
+repositories: a change that was correct when it was made stays made, and the
+report says exactly where the work stopped.
+
 ## Genesis and BMAD
 
 - Genesis is a separate project-working method from BMAD.
@@ -540,6 +657,21 @@ than drifted and upgraded without disturbing its Claude side, a kit update
 applying to both pristine copies, customization of one copy preserved without
 affecting the other, a conflict in one copy still stopping every write, and a
 guard that the canonical skill text names neither agent.
+
+**Project links.** A project declaring nothing and being asked nothing; a
+mutual link confirmed from both sides; each half declared alone staying inert;
+an unreadable target reported `UNAVAILABLE` rather than `BROKEN`; a declared
+path holding a different project reported `MISMATCH`; a moved child that must
+not silently relink to whoever replaced it, and must not be searched for once
+its locator points at nothing; a child refused a second parent, whether
+spelled as a second block or a repeated field; an absolute locator needing no
+special semantics; nesting alone creating nothing; link files removable from
+either side without damaging either project; `genesis init` never creating or
+rewriting them and shipping no template for them; every live-state field
+refused rather than stored; a linked child receiving the identical file set
+and the plain project map, with an `accepts:` value refused rather than
+honoured; and core carrying the topology rules without swelling into a
+procedure.
 
 **The project map.** A fresh init receiving the current template with a home
 for each concern it promises — purpose, scope and boundaries, architecture,

@@ -107,6 +107,56 @@ new_project() {
 }
 
 # ---------------------------------------------------------------------------
+# fixtures: project links
+#
+# Both link files are project-authored. Nothing in the kit writes them, so the
+# tests write them exactly as a human would — plain Markdown with the record
+# fields in fenced blocks.
+# ---------------------------------------------------------------------------
+
+# write_children <project> <own id> [<child id> <child path>]...
+write_children() {
+  local dir="$1" own="$2"
+  shift 2
+  mkdir -p "$dir/.genesis"
+  {
+    printf '# Child projects\n\n'
+    printf 'Explicitly registered participants.\n\n'
+    printf '```\nproject_id: %s\n```\n' "$own"
+    while [ $# -gt 1 ]; do
+      printf '\n```\nid: %s\npath: %s\n```\n' "$1" "$2"
+      shift 2
+    done
+  } > "$dir/.genesis/CHILDREN.md"
+}
+
+# write_parent_link <project> <own id> <parent id> <parent path>
+write_parent_link() {
+  local dir="$1" own="$2" pid="$3" ppath="$4"
+  mkdir -p "$dir/.genesis"
+  {
+    printf '# Participation\n\n'
+    printf 'This project takes part in the project named below.\n\n'
+    printf '```\nproject_id: %s\nparent_id: %s\nparent_path: %s\n```\n' "$own" "$pid" "$ppath"
+  } > "$dir/.genesis/PARENT.md"
+}
+
+# assert_link <label> <state> — the reported link for a label names that state.
+# Matched on the report line rather than the plan, which uses the same arrow.
+assert_link() {
+  local label="$1" state="$2" line
+  line=$(printf '%s\n' "$OUT" | grep -F -- "    $label " | head -1 || true)
+  [ -n "$line" ] || fail "no link line for '$label'" "$OUT"
+  case "$line" in
+    *"-> $state"*) ;;
+    *) fail "link '$label' is not $state: $line" "$OUT" ;;
+  esac
+}
+
+# The whole "Project links:" block of the last run.
+link_report() { printf '%s\n' "$OUT" | awk '/^Project links:/ { p = 1; next } p && /^$/ { exit } p'; }
+
+# ---------------------------------------------------------------------------
 # running the subject
 # ---------------------------------------------------------------------------
 

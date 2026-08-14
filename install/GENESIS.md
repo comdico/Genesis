@@ -84,3 +84,28 @@ installed `genesis-wrap-up/SKILL.md` under this project's agent skill
 directory, read it, and follow it before reporting the work complete. A
 session that stops mid-implementation without saying so plainly is worse than
 one that ends honestly incomplete.
+
+## Linked projects
+
+A project may explicitly take part in a parent project that coordinates
+several projects. That relationship lives in two plain files —
+`.genesis/CHILDREN.md` in the parent, `.genesis/PARENT.md` in the child — and
+it holds only when both of them declare it and the project ids they record
+agree. Nothing else creates one. A project that merely sits inside another
+project's directory, shares part of its name, or concerns the same subject is
+unrelated to it, however strongly the arrangement suggests otherwise.
+
+Knowing a parent exists tells you where it is, and nothing more. No rule,
+command, constraint, authority, or skill reaches this project across that
+link: `.genesis/PROJECT.md` is still the whole of this project's own context,
+and a session here never loads a parent's.
+
+Working from a parent into one of its children is the rule at the top of this
+file applied across a boundary. The parent's list records where a child is,
+not what is true inside it. Before doing anything in a child, go there and
+read that project's own `.genesis/GENESIS.md` and `.genesis/PROJECT.md`, and
+whatever they name as authoritative for the task — then use that project's
+commands and its verification, not the ones you arrived with. Where work
+spans several children, finish and verify one before starting the next,
+respect each repository's own state and commit boundaries, and report plainly
+what was completed in each and what was not.

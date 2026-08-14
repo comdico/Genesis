@@ -80,6 +80,27 @@ Per-file states:
   BLOCKED    The kit's own managed source is uncommitted or unversioned, so
              no honest provenance can be recorded. Nothing is written.
 
+Project links (reported, never written):
+  .genesis/CHILDREN.md   A parent project's explicit list of its children.
+  .genesis/PARENT.md     A child project's explicit consent to one parent.
+
+  Both are project-owned. `genesis init` never creates, updates, or removes
+  them, and ships no template for either: only the projects themselves can
+  declare a relationship. A link exists when both files declare it and the
+  project ids they record agree; every run reports each declared link as:
+
+    LINKED        both halves declare it and the ids agree
+    UNCONFIRMED   only one side declares it, or the far side names someone else
+    BROKEN        the declared path is not a Genesis project
+    MISMATCH      that path holds a Genesis project with a different id
+    UNAVAILABLE   the declared path cannot be read right now
+
+  Nothing is inferred from directory nesting, path spelling, repository name,
+  or a scan of the filesystem, and no third file or outside system is
+  consulted. Link state never affects the exit code, and nothing is inherited
+  across a link: a parent contributes no rules, commands, constraints, or
+  skills to a child.
+
 One invocation is one transaction:
   BLOCKED or CONFLICT in any managed file stops the whole run — nothing is
   written, including files listed as MISSING or UPDATE that would have been
@@ -356,6 +377,387 @@ plan_block() {
 }
 
 # ---------------------------------------------------------------------------
+# project links
+#
+# A parent lists its children in .genesis/CHILDREN.md; a child names its one
+# parent in .genesis/PARENT.md. Both files are project-owned: nothing below
+# writes, creates, repairs, or removes either of them, and `genesis init` does
+# not install them from a template — a relationship is a decision only the
+# projects can make.
+#
+# A relationship exists only when both halves declare it and the project ids
+# they record agree. The only inputs to that judgement are those two files and
+# the locators they record: nothing is inferred from directory nesting, path
+# spelling, repository name, or a scan of the filesystem, and no third file or
+# outside system is consulted. A locator that no longer resolves to the
+# expected project fails visibly rather than attaching to whatever is there.
+# ---------------------------------------------------------------------------
+
+CHILDREN_REL=".genesis/CHILDREN.md"
+PARENT_REL=".genesis/PARENT.md"
+
+# Emit each fenced "key: value" record in a link file as a
+# "REC|<record>|<key>|<value>" line, or a single "ERR|<message>" line if the
+# file cannot be read as one. Prose outside the fences is the human's.
+parse_link_file() {
+  awk '
+    function bail(msg) { print "ERR|" msg; bad = 1; exit }
+    /^[ \t]*```/ { if (inb) { inb = 0 } else { inb = 1; n++ } next }
+    !inb { next }
+    /^[ \t]*$/ { next }
+    {
+      line = $0
+      sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+      if (line ~ /^#/) next
+      if (line !~ /^[a-z_]+:/) bail("not a \"key: value\" line: " line)
+      key = line; sub(/:.*$/, "", key)
+      val = line; sub(/^[a-z_]+:[ \t]*/, "", val)
+      if ((n "/" key) in seen) bail("duplicate \"" key "\" in one block")
+      seen[n "/" key] = 1
+      printf "REC|%d|%s|%s\n", n, key, val
+    }
+    END { if (!bad && inb) print "ERR|unterminated fenced block" }
+  ' "$1"
+}
+
+link_err() { printf '%s\n' "$1" | awk 'substr($0,1,4) == "ERR|" { print substr($0,5); exit }'; }
+
+link_record_ids() {
+  printf '%s\n' "$1" | awk '
+    substr($0,1,4) != "REC|" { next }
+    { rest = substr($0,5); p = index(rest,"|"); print substr(rest,1,p-1) }' | sort -un
+}
+
+# Values may contain "|", so fields are split by position, not by separator.
+link_get() {
+  printf '%s\n' "$1" | awk -v want_n="$2" -v want_k="$3" '
+    substr($0,1,4) != "REC|" { next }
+    {
+      rest = substr($0,5)
+      p = index(rest,"|"); rn = substr(rest,1,p-1); rest = substr(rest,p+1)
+      p = index(rest,"|"); rk = substr(rest,1,p-1); rv = substr(rest,p+1)
+      if (rn == want_n && rk == want_k) { print rv; exit }
+    }'
+}
+
+link_keys() {
+  printf '%s\n' "$1" | awk -v want_n="$2" '
+    substr($0,1,4) != "REC|" { next }
+    {
+      rest = substr($0,5)
+      p = index(rest,"|"); rn = substr(rest,1,p-1); rest = substr(rest,p+1)
+      p = index(rest,"|"); rk = substr(rest,1,p-1)
+      if (rn == want_n) print rk
+    }'
+}
+
+# Prints "" when a parsed CHILDREN.md is a usable registry, else why not.
+children_error() {
+  local parsed="$1" e n k id loc ids="" self_seen=0
+  e=$(link_err "$parsed")
+  [ -z "$e" ] || { printf '%s\n' "$e"; return 0; }
+  for n in $(link_record_ids "$parsed"); do
+    if [ -n "$(link_get "$parsed" "$n" project_id)" ]; then
+      self_seen=$((self_seen + 1))
+      for k in $(link_keys "$parsed" "$n"); do
+        if [ "$k" != "project_id" ]; then
+          printf 'the identity block may hold only project_id (found "%s")\n' "$k"
+          return 0
+        fi
+      done
+      continue
+    fi
+    id=$(link_get "$parsed" "$n" id)
+    loc=$(link_get "$parsed" "$n" path)
+    [ -n "$id" ] || { printf 'a child block has no "id"\n'; return 0; }
+    [ -n "$loc" ] || { printf 'child "%s" has no "path"\n' "$id"; return 0; }
+    for k in $(link_keys "$parsed" "$n"); do
+      case "$k" in
+        id|path|tracker|depends_on) ;;
+        *) printf 'child "%s" has an unrecognized field "%s"\n' "$id" "$k"; return 0 ;;
+      esac
+    done
+    case " $ids " in
+      *" $id "*) printf 'child "%s" is listed more than once\n' "$id"; return 0 ;;
+    esac
+    ids="$ids $id"
+  done
+  if [ "$self_seen" != 1 ]; then
+    printf 'it needs exactly one identity block naming project_id (found %s)\n' "$self_seen"
+    return 0
+  fi
+  printf ''
+}
+
+# Prints "" when a parsed PARENT.md is a usable consent, else why not.
+parent_error() {
+  local parsed="$1" e n k count=0 acc
+  e=$(link_err "$parsed")
+  [ -z "$e" ] || { printf '%s\n' "$e"; return 0; }
+  for n in $(link_record_ids "$parsed"); do
+    count=$((count + 1))
+  done
+  if [ "$count" != 1 ]; then
+    # A child has at most one parent, so one block is the whole file.
+    printf 'it must name exactly one parent, in one block (found %s)\n' "$count"
+    return 0
+  fi
+  n=$(link_record_ids "$parsed")
+  for k in $(link_keys "$parsed" "$n"); do
+    case "$k" in
+      project_id|parent_id|parent_path|accepts) ;;
+      *) printf 'unrecognized field "%s"\n' "$k"; return 0 ;;
+    esac
+  done
+  for k in project_id parent_id parent_path; do
+    [ -n "$(link_get "$parsed" "$n" "$k")" ] || { printf 'it has no "%s"\n' "$k"; return 0; }
+  done
+  acc=$(link_get "$parsed" "$n" accepts)
+  case "$acc" in
+    ""|"(none)") ;;
+    *) printf 'nothing is inherited from a parent, so "accepts" must stay empty\n'; return 0 ;;
+  esac
+  printf ''
+}
+
+# The single project_id a parsed CHILDREN.md declares about itself. Prints
+# nothing unless there is exactly one: an ambiguous identity is never settled
+# by preferring the first value or the last.
+children_self_id() {
+  local parsed="$1" n v found="" count=0
+  for n in $(link_record_ids "$parsed"); do
+    v=$(link_get "$parsed" "$n" project_id)
+    if [ -n "$v" ]; then
+      count=$((count + 1))
+      found="$v"
+    fi
+  done
+  [ "$count" = 1 ] || return 0
+  printf '%s\n' "$found"
+}
+
+# "" when the project at $1 declares one id consistently across whatever link
+# files it has, or the reason it does not. A project whose two files disagree
+# has no usable identity at all: neither value may be preferred, and it must
+# not be resolvable — not on its own run, and not from the far side of anyone
+# else's link, where accepting one of the two would be the same guess made by
+# a stranger.
+identity_conflict() {
+  local root="$1"
+  local pf="$root/$PARENT_REL"
+  local cf="$root/$CHILDREN_REL"
+  local from_p="" from_c="" parsed err
+  if [ -f "$pf" ] && [ -r "$pf" ]; then
+    parsed=$(parse_link_file "$pf")
+    err=$(parent_error "$parsed")
+    [ -n "$err" ] || from_p=$(link_get "$parsed" "$(link_record_ids "$parsed")" project_id)
+  fi
+  if [ -f "$cf" ] && [ -r "$cf" ]; then
+    parsed=$(parse_link_file "$cf")
+    err=$(children_error "$parsed")
+    [ -n "$err" ] || from_c=$(children_self_id "$parsed")
+  fi
+  if [ -n "$from_p" ] && [ -n "$from_c" ] && [ "$from_p" != "$from_c" ]; then
+    printf '%s says "%s" but %s says "%s"\n' "$PARENT_REL" "$from_p" "$CHILDREN_REL" "$from_c"
+    return 0
+  fi
+  printf ''
+}
+
+# A recorded locator as an absolute path. Never canonicalized: the target may
+# not exist, and that is a state to report rather than an error to resolve.
+resolve_locator() {
+  local root="$1" loc="$2"
+  case "$loc" in
+    /*) printf '%s\n' "$loc" ;;
+    '~/'*) printf '%s\n' "$HOME/${loc#'~/'}" ;;
+    *) printf '%s\n' "$root/$loc" ;;
+  esac
+}
+
+# Reachability of a declared path, common to both directions. Prints
+# "STATE|detail", or "" when the far side is a readable Genesis project.
+far_side_state() {
+  local p="$1"
+  if [ ! -e "$p" ]; then
+    printf 'BROKEN|the declared path does not exist\n'; return 0
+  fi
+  if [ ! -r "$p" ] || [ ! -x "$p" ]; then
+    printf 'UNAVAILABLE|the declared path cannot be read right now\n'; return 0
+  fi
+  if [ ! -d "$p" ]; then
+    printf 'BROKEN|the declared path is not a directory\n'; return 0
+  fi
+  if [ ! -d "$p/.genesis" ]; then
+    printf 'BROKEN|no Genesis project there — no .genesis/ directory\n'; return 0
+  fi
+  printf ''
+}
+
+# One registered child, judged from the parent. Prints "STATE|detail".
+resolve_child_link() {
+  local our_id="$1" child_id="$2" p="$3" s f parsed err n far_self far_parent conflict
+  s=$(far_side_state "$p")
+  [ -z "$s" ] || { printf '%s\n' "$s"; return 0; }
+  conflict=$(identity_conflict "$p")
+  if [ -n "$conflict" ]; then
+    printf 'UNCONFIRMED|that project declares no single identity: %s\n' "$conflict"; return 0
+  fi
+  f="$p/$PARENT_REL"
+  if [ ! -e "$f" ]; then
+    printf 'UNCONFIRMED|that project names no parent — no %s\n' "$PARENT_REL"; return 0
+  fi
+  if [ ! -r "$f" ]; then
+    printf 'UNAVAILABLE|its %s cannot be read right now\n' "$PARENT_REL"; return 0
+  fi
+  parsed=$(parse_link_file "$f")
+  err=$(parent_error "$parsed")
+  if [ -n "$err" ]; then
+    printf 'UNCONFIRMED|its %s is not a usable consent: %s\n' "$PARENT_REL" "$err"; return 0
+  fi
+  n=$(link_record_ids "$parsed")
+  far_self=$(link_get "$parsed" "$n" project_id)
+  far_parent=$(link_get "$parsed" "$n" parent_id)
+  if [ "$far_self" != "$child_id" ]; then
+    printf 'MISMATCH|that path holds project "%s", not "%s"\n' "$far_self" "$child_id"; return 0
+  fi
+  if [ "$far_parent" != "$our_id" ]; then
+    printf 'UNCONFIRMED|it consents to parent "%s", not "%s"\n' "$far_parent" "$our_id"; return 0
+  fi
+  printf 'LINKED|both halves declare this link and the ids agree\n'
+}
+
+# The one declared parent, judged from the child. Prints "STATE|detail".
+resolve_parent_link() {
+  local our_id="$1" parent_id="$2" p="$3" s f parsed err n far_self="" conflict
+  s=$(far_side_state "$p")
+  [ -z "$s" ] || { printf '%s\n' "$s"; return 0; }
+  conflict=$(identity_conflict "$p")
+  if [ -n "$conflict" ]; then
+    printf 'UNCONFIRMED|that project declares no single identity: %s\n' "$conflict"; return 0
+  fi
+  f="$p/$CHILDREN_REL"
+  if [ ! -e "$f" ]; then
+    printf 'UNCONFIRMED|that project registers no children — no %s\n' "$CHILDREN_REL"; return 0
+  fi
+  if [ ! -r "$f" ]; then
+    printf 'UNAVAILABLE|its %s cannot be read right now\n' "$CHILDREN_REL"; return 0
+  fi
+  parsed=$(parse_link_file "$f")
+  err=$(children_error "$parsed")
+  if [ -n "$err" ]; then
+    printf 'UNCONFIRMED|its %s is not a usable registry: %s\n' "$CHILDREN_REL" "$err"; return 0
+  fi
+  far_self=$(children_self_id "$parsed")
+  if [ "$far_self" != "$parent_id" ]; then
+    printf 'MISMATCH|that path holds project "%s", not "%s"\n' "$far_self" "$parent_id"; return 0
+  fi
+  for n in $(link_record_ids "$parsed"); do
+    if [ "$(link_get "$parsed" "$n" id)" = "$our_id" ]; then
+      printf 'LINKED|both halves declare this link and the ids agree\n'; return 0
+    fi
+  done
+  printf 'UNCONFIRMED|it does not list "%s" as a child\n' "$our_id"
+}
+
+# Report every declared link, in both directions. Reads only; writes nothing,
+# and never contributes to the exit code — a relationship is the projects'
+# business, not a condition of installing the kit.
+report_links() {
+  # Separate statements: on one `local` line every word is expanded before any
+  # assignment takes effect, so a later name cannot read an earlier one.
+  local root="$1"
+  local pfile="$root/$PARENT_REL"
+  local cfile="$root/$CHILDREN_REL"
+  local has_p=0 has_c=0
+  if [ -f "$pfile" ]; then has_p=1; fi
+  if [ -f "$cfile" ]; then has_c=1; fi
+
+  info "Project links:"
+  if [ "$has_p" -eq 0 ] && [ "$has_c" -eq 0 ]; then
+    printf '    %s\n' "none declared (no $PARENT_REL, no $CHILDREN_REL)"
+    info ""
+    return 0
+  fi
+
+  local p_parsed="" p_err="" c_parsed="" c_err="" our_p="" our_c="" our_id=""
+  local pn cn
+  if [ "$has_p" -eq 1 ]; then
+    p_parsed=$(parse_link_file "$pfile")
+    p_err=$(parent_error "$p_parsed")
+    if [ -z "$p_err" ]; then
+      our_p=$(link_get "$p_parsed" "$(link_record_ids "$p_parsed")" project_id)
+    fi
+  fi
+  if [ "$has_c" -eq 1 ]; then
+    c_parsed=$(parse_link_file "$cfile")
+    c_err=$(children_error "$c_parsed")
+    if [ -z "$c_err" ]; then
+      our_c=$(children_self_id "$c_parsed")
+    fi
+  fi
+
+  # A file that cannot be read as a declaration has no link to have a state,
+  # so it is reported as a file problem rather than as one of the five.
+  if [ -n "$p_err" ]; then
+    printf '    %-38s -- not a usable parent declaration: %s\n' "$PARENT_REL" "$p_err"
+  fi
+  if [ -n "$c_err" ]; then
+    printf '    %-38s -- not a usable child registry: %s\n' "$CHILDREN_REL" "$c_err"
+  fi
+
+  local conflict
+  conflict=$(identity_conflict "$root")
+  if [ -n "$conflict" ]; then
+    printf '    %-38s -- %s\n' "identity" "$conflict"
+    printf '    %s\n' "(this project's own id must agree in both files; no link is resolved,"
+    printf '    %s\n' " and neither value is adopted)"
+    info ""
+    return 0
+  fi
+
+  our_id="$our_p"
+  [ -n "$our_id" ] || our_id="$our_c"
+  if [ -n "$our_id" ]; then
+    printf '    %-38s -> %s\n' "identity" "$our_id"
+  fi
+
+  local pid ploc res
+  if [ "$has_p" -eq 1 ] && [ -z "$p_err" ]; then
+    pn=$(link_record_ids "$p_parsed")
+    pid=$(link_get "$p_parsed" "$pn" parent_id)
+    ploc=$(link_get "$p_parsed" "$pn" parent_path)
+    res=$(resolve_parent_link "$our_id" "$pid" "$(resolve_locator "$root" "$ploc")")
+    printf '    %-38s -> %s (%s)\n' "parent $pid" "${res%%|*}" "${res#*|}"
+    printf '      declared at %s\n' "$ploc"
+  fi
+
+  local cid cloc ctr cdep any=0
+  if [ "$has_c" -eq 1 ] && [ -z "$c_err" ]; then
+    for cn in $(link_record_ids "$c_parsed"); do
+      cid=$(link_get "$c_parsed" "$cn" id)
+      [ -n "$cid" ] || continue
+      any=1
+      cloc=$(link_get "$c_parsed" "$cn" path)
+      res=$(resolve_child_link "$our_id" "$cid" "$(resolve_locator "$root" "$cloc")")
+      printf '    %-38s -> %s (%s)\n' "child $cid" "${res%%|*}" "${res#*|}"
+      printf '      declared at %s\n' "$cloc"
+      # Optional pointers, shown verbatim and never interpreted: they say
+      # where a child's live work and dependencies are, and hold no state of
+      # their own. Reported rather than parsed so nothing is silently ignored.
+      ctr=$(link_get "$c_parsed" "$cn" tracker)
+      [ -z "$ctr" ] || printf '      live work tracked in %s\n' "$ctr"
+      cdep=$(link_get "$c_parsed" "$cn" depends_on)
+      [ -z "$cdep" ] || printf '      depends on %s\n' "$cdep"
+    done
+    if [ "$any" -eq 0 ]; then
+      printf '    %-38s -> %s\n' "children" "none registered"
+    fi
+  fi
+  info ""
+}
+
+# ---------------------------------------------------------------------------
 # argument parsing
 # ---------------------------------------------------------------------------
 
@@ -576,6 +978,11 @@ for i in "${!PLAN_LABELS[@]}"; do
   printf '    %-38s -> %s (%s)\n' "${PLAN_LABELS[$i]}" "${PLAN_STATES[$i]}" "${PLAN_DETAILS[$i]}"
 done
 info ""
+
+# Reported in every run, before anything is written, and never part of the
+# exit code: link state describes a relationship between projects, not the
+# state of this project's kit-managed files.
+report_links "$TARGET_ROOT"
 
 # Highest-precedence state wins: a blocked kit source has to be fixed before
 # anything else can be judged; drift is the thing a human must resolve; a
