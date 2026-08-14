@@ -861,6 +861,112 @@ test_canonical_skill_is_tool_neutral() {
   [ -z "$hit" ] || fail "canonical skill is not tool-neutral" "$hit"
 }
 
+# ---------------------------------------------------------------------------
+# Phase 3: what belongs in the always-loaded core vs. in a skill
+# ---------------------------------------------------------------------------
+
+test_core_keeps_always_on_invariants() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local core="$proj/.genesis/GENESIS.md"
+
+  # The rules that must constrain every task, whatever the task is. Asserted
+  # semantically: the wording may improve, the requirement may not vanish.
+  assert_file_contains "$core" ".genesis/PROJECT.md"
+  assert_file_matches "$core" 'not a substitute|rather than (reading|a summary)|maps' \
+    "summaries are maps, not substitutes for the live sources"
+  assert_file_matches "$core" 'compact' "the context compaction rule"
+  assert_file_matches "$core" 're-?read the live' "re-reading live sources after compaction"
+  assert_file_matches "$core" 'intended result' "stating the concrete intended result"
+  assert_file_matches "$core" 'no silent decisions|silent choices' "decision discipline"
+  assert_file_matches "$core" 'downstream consequence' "consequence review before implementing"
+  assert_file_matches "$core" 'smallest coherent change' "smallest coherent change"
+  assert_file_matches "$core" 'unrelated' "preserving unrelated work"
+  assert_file_matches "$core" "real verification|project's real verification" \
+    "using the project's real verification"
+  assert_file_matches "$core" 'proven, inferred, or still unverified' \
+    "proven / inferred / unverified reporting"
+  assert_file_matches "$core" 'only when authorized|only when the user has authorized' \
+    "commit authorization"
+  assert_file_matches "$core" 'never publish, deploy' \
+    "no external side effect merely because implementation is finished"
+
+  # Core must still name the skill that carries the end-of-work procedure,
+  # and must send the agent to the installed skill file when the skill is not
+  # surfaced automatically — a pointer nobody can act on is not a pointer.
+  assert_file_contains "$core" "genesis-wrap-up"
+  assert_file_matches "$core" 'genesis-wrap-up/SKILL\.md' \
+    "where to read the wrap-up procedure when the skill does not surface"
+}
+
+test_core_does_not_duplicate_wrap_up_procedure() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local core="$proj/.genesis/GENESIS.md"
+  local skill="$proj/.claude/skills/genesis-wrap-up/SKILL.md"
+
+  # The ordered end-of-work checklist lives in exactly one place. Each step
+  # is checked as moved, not merely deleted: absent from core, present in the
+  # installed skill.
+  local step
+  for step in 'adversarial' 'git status' 'git diff'; do
+    assert_file_not_matches "$core" "$step" "wrap-up step '$step' duplicated in core"
+    assert_file_matches "$skill" "$step" "wrap-up step '$step' missing from the skill"
+  done
+  assert_file_not_matches "$core" 'honesty gate' "the skill's honesty gate duplicated in core"
+  assert_file_matches "$skill" 'honesty gate' "the skill's honesty gate"
+
+  # Core states the requirement instead, and points at the skill for the how.
+  assert_file_matches "$core" 'genesis-wrap-up' "the pointer to the wrap-up skill"
+}
+
+test_core_has_no_design_history_or_machine_local_paths() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local core="$proj/.genesis/GENESIS.md"
+
+  # An installed working method is read on every task in someone else's
+  # project: it must not carry a path that only exists on the kit author's
+  # machine, nor Genesis's own design history.
+  assert_file_not_matches "$core" '(~|/Users|/home)/' "a machine-local absolute path"
+  assert_file_not_matches "$core" 'legacy' "a pointer to the legacy design"
+  assert_file_not_matches "$core" 'bmad' "BMAD-specific runtime instruction"
+}
+
+test_wrap_up_skill_stays_end_of_work_scoped() {
+  local kit="$TEST_DIR/kit"
+  new_kit "$kit"
+  local src="$kit/install/skills/genesis-wrap-up/SKILL.md"
+
+  # Frontmatter has to stay well-formed and single-keyed for either agent to
+  # discover the skill at all: one opening/closing fence, one description.
+  [ "$(sed -n '1p' "$src")" = "---" ] || fail "skill does not open with frontmatter" "$(head -3 "$src")"
+  local fences descriptions
+  fences=$(grep -c '^---$' "$src" || true)
+  descriptions=$(grep -c '^description: ' "$src" || true)
+  [ "$fences" = "2" ] || fail "expected exactly 2 frontmatter fences, got $fences" "$(head -8 "$src")"
+  [ "$descriptions" = "1" ] \
+    || fail "expected exactly 1 single-line description key, got $descriptions" "$(head -8 "$src")"
+
+  # It is an end-of-work skill: it must describe the moment work concludes,
+  # and must not invite firing throughout ordinary implementation.
+  local desc
+  desc=$(grep '^description: ' "$src")
+  printf '%s\n' "$desc" | grep -qEi 'conclud|ending|end-of-work|finish' \
+    || fail "skill description does not name the end of work as its trigger" "$desc"
+  printf '%s\n' "$desc" | grep -qEi 'not a mid-|not .* while it is under way' \
+    || fail "skill description does not exclude mid-implementation use" "$desc"
+}
+
 ALL_TESTS=(
   test_fresh_install_planning
   test_current_installation_is_noop
@@ -901,6 +1007,12 @@ ALL_TESTS=(
   test_one_customized_skill_copy_is_preserved
   test_skill_conflict_retains_transaction_safety
   test_canonical_skill_is_tool_neutral
+
+  # Phase 3: core vs. skill separation
+  test_core_keeps_always_on_invariants
+  test_core_does_not_duplicate_wrap_up_procedure
+  test_core_has_no_design_history_or_machine_local_paths
+  test_wrap_up_skill_stays_end_of_work_scoped
 )
 
 # ---------------------------------------------------------------------------

@@ -1,16 +1,21 @@
 ---
 name: genesis-wrap-up
-description: End-of-session discipline for a Genesis-adopted project. Use this before ending ANY working session in this project — after completing work, after a failed or partial attempt, and whenever the user says they're done, signs off, says "wrapping up", "that's everything", "let's stop here", or similar. A session is not properly finished until this has run, even if the honest answer is "incomplete, stopped at X".
+description: End-of-work discipline for a Genesis-adopted project — final verification, an adversarial check of likely live failures, scope review before committing, and an honest status report. Use it whenever a session or a substantial unit of work is concluding — after completing work, after a failed or partial attempt, and whenever the user says they're done, signs off, says "wrapping up", "that's everything", "let's stop here", or similar. Not a mid-implementation checkpoint; it fires when work is ending, not while it is under way. Work is not properly finished until this has run, even if the honest answer is "incomplete, stopped at X".
 ---
 <!-- Genesis kit source: GENESIS_SOURCE_PLACEHOLDER -->
 
 # Genesis wrap-up
 
-Purpose: close a session honestly, so the next session (or the next person
-reading the commit log) knows exactly what happened and can trust it. This is
-the one step in the Genesis working cycle (see `.genesis/GENESIS.md`) that
-under-triggers if left to memory alone — treat the trigger phrases in the
-description above as real signals, not just examples.
+Purpose: close out work honestly, so the next session — or the next person
+reading the commit log — knows exactly what happened and can trust it.
+
+`.genesis/GENESIS.md` requires that work is finished only once it has been
+verified, scope-reviewed, and honestly reported. This file is the procedure
+for that, and the only place it is written down: the working method states
+the requirement and deliberately does not repeat these steps. This is also
+the one part of the Genesis cycle that under-triggers if left to memory
+alone — treat the trigger phrases in the description above as real signals,
+not just examples.
 
 ## Steps
 
@@ -22,7 +27,7 @@ description above as real signals, not just examples.
    specifically, not generically.
 3. **State plainly what's proven, inferred, or still unverified.** A stranger
    reading only this summary should know exactly what to trust and what not
-   to. Do not describe the session as "done" or "working" unless it actually
+   to. Do not describe the work as "done" or "working" unless it actually
    passed verification — an honest "implemented, not yet run live" is the
    correct report if that's the true state.
 4. **Confirm scope before committing.** Check what's actually changed

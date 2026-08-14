@@ -173,6 +173,21 @@ assert_file_lacks() {
   fi
 }
 
+# assert_file_matches <file> <extended regex> [what] — case-insensitive.
+# Used where the requirement is semantic ("this rule is still stated") rather
+# than a particular sentence, so wording can be improved without breaking it.
+assert_file_matches() {
+  grep -qEi -- "$2" "$1" 2>/dev/null \
+    || fail "file $1 does not state: ${3:-$2}" "$(cat "$1" 2>/dev/null)"
+}
+
+assert_file_not_matches() {
+  if grep -qEi -- "$2" "$1" 2>/dev/null; then
+    fail "file $1 unexpectedly states: ${3:-$2}" \
+      "$(grep -nEi -- "$2" "$1")"
+  fi
+}
+
 digest() { shasum "$1" | awk '{print $1}'; }
 
 # assert_prefix_bytes <file> <snapshot> — file begins with exactly the bytes

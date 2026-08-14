@@ -76,7 +76,7 @@ exists to route an agent to them.
 
 | File | Managed by | Behavior |
 |---|---|---|
-| `.genesis/GENESIS.md` | kit | The working method itself: the eight-step cycle and what it deliberately leaves out. Identical across every project that adopts Genesis, and written for no particular agent. Updated in place when the project's copy is untouched; left alone when it isn't. |
+| `.genesis/GENESIS.md` | kit | The working method itself: the invariants that hold on every task, and the ordinary working cycle. Identical across every project that adopts Genesis, and written for no particular agent. Updated in place when the project's copy is untouched; left alone when it isn't. |
 | `.genesis/PROJECT.md` | **project** | Created once, as a skeleton, then never touched again by `genesis init`. This is where the project's own facts go: purpose, key directories, canonical external sources, real verification commands, constraints. Fill it in after the first `genesis init`; keep it current by hand. |
 
 ### Agent entry points
@@ -99,6 +99,18 @@ Both blocks are delimited by the same markers:
 ```
 
 ### Skills
+
+**What belongs in core, and what belongs in a skill.** `.genesis/GENESIS.md`
+is loaded on every task in the project, so it carries only what genuinely
+applies to every task: the invariants (authority, context compaction,
+consequence review, real verification, honest reporting, commit discipline)
+and the ordinary working cycle. A skill carries an ordered procedure that
+belongs to a *particular* moment in the work, and is loaded when that moment
+arrives rather than always. `genesis-wrap-up` is the existing example: the
+core file states that work is finished only once it has been verified,
+scope-reviewed, and honestly reported, and the skill holds the end-of-work
+steps that satisfy it. The procedure is written down once, in the skill —
+core states the requirement and points at it rather than repeating it.
 
 There is **one canonical skill source per skill** in the kit, under
 `install/skills/<name>/`. The per-agent copies are deployment projections of
@@ -319,11 +331,23 @@ See `install/GENESIS.md` for the actual content installed into a project —
 that file, not this README, is the canonical description of the working
 cycle. In short: read context, state the intended result (including any
 technical choice, stated in the open, before implementing), trace
-consequences, implement the smallest coherent change, verify for real,
-adversarially check likely failure modes, report honestly what's proven
-versus inferred versus unverified, and commit only the intended change when
-authorized. No tickets, no external wiki, no separate approval gate, no
-verification hand-off to another agent, no charters or status forms.
+consequences, implement the smallest coherent change, verify for real, report
+honestly what's proven versus inferred versus unverified, and commit only the
+intended change when authorized. Closing the work out — final verification,
+the adversarial check of likely live failures, scope review, and the honest
+end-of-work report — is the `genesis-wrap-up` skill's procedure, which core
+requires and points at rather than restating.
+
+What Genesis deliberately leaves out, and why it stays out of the
+always-loaded file: no external ticket system or wiki dependency (a project
+with Jira, Confluence, or GitHub Issues keeps using them for coordination as
+it already does; Genesis neither requires nor manages them); no formal
+decision-manifest-and-approval gate, because decisions are stated in the open
+as they are made and the commit history is the record; no separate
+verification agent or handoff protocol, because whoever did the work runs the
+real verification and reports it honestly; and no phase gates, charters, or
+status forms. This is maintainer rationale — an agent doing ordinary project
+work does not need it loaded into every task.
 
 ## `legacy/`
 
