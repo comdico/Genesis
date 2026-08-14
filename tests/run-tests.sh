@@ -915,7 +915,7 @@ test_core_does_not_duplicate_wrap_up_procedure() {
   # is checked as moved, not merely deleted: absent from core, present in the
   # installed skill.
   local step
-  for step in 'adversarial' 'git status' 'git diff'; do
+  for step in 'adversarial' 'git status' 'git diff' 'slowed or misled'; do
     assert_file_not_matches "$core" "$step" "wrap-up step '$step' duplicated in core"
     assert_file_matches "$skill" "$step" "wrap-up step '$step' missing from the skill"
   done
@@ -965,6 +965,90 @@ test_wrap_up_skill_stays_end_of_work_scoped() {
     || fail "skill description does not name the end of work as its trigger" "$desc"
   printf '%s\n' "$desc" | grep -qEi 'not a mid-|not .* while it is under way' \
     || fail "skill description does not exclude mid-implementation use" "$desc"
+}
+
+test_wrap_up_skill_states_its_substantive_steps() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+
+  # Core states the finishing *requirement* and deliberately does not repeat
+  # the procedure, so the deployed skill is the only place these steps exist.
+  # A step that quietly disappears from here disappears from Genesis. Asserted
+  # against the installed copy: a step that does not survive installation does
+  # not close out anyone's work.
+  local skill="$proj/.claude/skills/genesis-wrap-up/SKILL.md"
+
+  # Verification is the project's own, and its result has to be observed
+  # rather than assumed.
+  assert_text_matches "$skill" "real project verification|project.{0,3}s real verification" \
+    "that the skill runs the project's own real verification"
+  assert_file_contains "$skill" ".genesis/PROJECT.md"
+  assert_text_matches "$skill" 'did not actually observe' \
+    "that a result nobody observed may not be reported"
+
+  # The three-way distinction, not merely "report honestly".
+  assert_text_matches "$skill" 'proven[^.]{0,20}inferred[^.]{0,30}unverified' \
+    "proven / inferred / unverified reporting"
+
+  # A commit is authorized, never a consequence of having finished.
+  assert_text_matches "$skill" 'only when[^.]{0,40}authoriz' \
+    "that a commit happens only when the user has authorized it"
+  assert_text_matches "$skill" 'never publish, deploy|publish, deploy, or push' \
+    "that publishing is never a side effect of wrapping up"
+
+  # What the closing report must actually contain. Each element separately:
+  # "report honestly" with no contents is the failure this guards.
+  assert_text_matches "$skill" 'what changed' "that the report says what changed"
+  assert_text_matches "$skill" 'what was verified' "that the report says what was verified"
+  assert_text_matches "$skill" 'remains open|remains unresolved|still (open|unresolved)' \
+    "that the report says what remains unresolved"
+  assert_text_matches "$skill" 'anything was committed' \
+    "that the report says whether anything was committed"
+}
+
+test_wrap_up_skill_surfaces_harness_friction_without_steering() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local skill="$proj/.claude/skills/genesis-wrap-up/SKILL.md"
+  local core="$proj/.genesis/GENESIS.md"
+
+  # The trigger is the working method itself getting in the way of the work —
+  # the one signal about the harness that otherwise dies with the session.
+  assert_text_matches "$skill" 'slowed or misled' \
+    "that friction with Genesis or the project's context is reported"
+
+  # Bound to what this session actually hit. A standing invitation to critique
+  # Genesis produces opinion, and an opinion is not a sensor reading.
+  assert_text_matches "$skill" 'this session' "that the report is bound to this session"
+  assert_text_matches "$skill" 'not a review of genesis|not a guess at what might' \
+    "that speculation about Genesis is excluded"
+  assert_text_matches "$skill" 'say nothing here|nothing got in the way' \
+    "that silence is correct when nothing got in the way"
+
+  # The steering boundary. Observing a problem authorizes surfacing it and
+  # asking — never changing the control that caused it.
+  assert_text_matches "$skill" 'ask whether the user' \
+    "that the agent asks rather than decides"
+  assert_text_matches "$skill" 'do not change genesis' \
+    "that the agent does not change Genesis because a problem was observed"
+  assert_text_matches "$skill" 'not authorization' \
+    "that encountering a problem is not authorization to fix its cause"
+  assert_text_matches "$skill" 'decision[^.]{0,60}is the user' \
+    "that the steering decision belongs to the user"
+
+  # And it must not read as licence to stop self-correcting the current work.
+  assert_text_matches "$skill" 'working cycle, not a change to the harness|correcting the work' \
+    "that correcting the work in hand stays ordinary"
+
+  # Task-triggered only. None of this belongs in the always-loaded file.
+  assert_text_not_matches "$core" 'slowed or misled|steering' \
+    "the harness-friction step leaking into the always-loaded core"
 }
 
 # ---------------------------------------------------------------------------
@@ -1234,6 +1318,82 @@ MAP
   assert_file_contains "$proj/.genesis/PROJECT.md" "Current workstream"
 }
 
+test_unfilled_project_map_prompts_are_reported() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # A freshly created map is the template, so every authoring prompt is still
+  # in it. This is the case a human most needs to see, and the one that
+  # otherwise reports exactly like a finished map.
+  local n
+  n=$(grep -c '^_' "$pm")
+  [ "$n" -gt 1 ] || fail "fixture template ships no authoring prompts to detect" "$(cat "$pm")"
+  local before
+  before=$(digest "$pm")
+
+  run_genesis "$kit" "$proj" --check
+  # Information, not a state and not a verdict: still CURRENT, still exit 0,
+  # still described as the project's.
+  assert_rc 0
+  assert_plan ".genesis/PROJECT.md" CURRENT
+  assert_out_contains "Summary: CURRENT"
+  assert_out_contains "project-owned"
+  assert_out_contains "$n possible unfilled authoring prompts detected"
+
+  # "possible" is not decoration: the check finds prompts the template
+  # shipped, and never claims the map is incomplete or wrong.
+  assert_out_contains "possible unfilled"
+
+  # A real run reports the same thing and still does not touch the file.
+  assert_unchanged "$pm" "$before"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  assert_out_contains "$n possible unfilled authoring prompts detected"
+  assert_unchanged "$pm" "$before"
+}
+
+test_authored_project_map_reports_normally() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # A map whose prompts have all been replaced by real content is an ordinary
+  # project-owned file, and must not acquire a nag.
+  cat > "$pm" <<'MAP'
+# Project context
+
+## Purpose
+
+A real project, with every authoring prompt replaced by real content.
+
+## Commands
+
+- `make test`
+MAP
+
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_plan ".genesis/PROJECT.md" CURRENT
+  assert_out_contains "project-owned; genesis init never overwrites this"
+  assert_out_lacks "possible unfilled"
+
+  # One prompt left behind — the ordinary half-migrated case — is reported,
+  # and reported as one.
+  printf '\n## Verification\n\n_A section nobody got to._\n' >> "$pm"
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_plan ".genesis/PROJECT.md" CURRENT
+  assert_out_contains "1 possible unfilled authoring prompt detected"
+  assert_out_lacks "prompts detected"
+}
+
 test_core_states_the_project_map_contract() {
   local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
   new_kit "$kit"
@@ -1309,6 +1469,8 @@ ALL_TESTS=(
   test_core_does_not_duplicate_wrap_up_procedure
   test_core_has_no_design_history_or_machine_local_paths
   test_wrap_up_skill_stays_end_of_work_scoped
+  test_wrap_up_skill_states_its_substantive_steps
+  test_wrap_up_skill_surfaces_harness_friction_without_steering
 
   # Phase 4: the project-local context contract
   test_fresh_init_installs_the_project_map
@@ -1320,6 +1482,8 @@ ALL_TESTS=(
   test_nested_project_gets_no_inherited_context
   test_commands_and_verification_are_project_facts
   test_filled_project_map_survives_template_change
+  test_unfilled_project_map_prompts_are_reported
+  test_authored_project_map_reports_normally
   test_core_states_the_project_map_contract
 
   # Phase 5: explicit parent/child project links
@@ -1344,6 +1508,9 @@ ALL_TESTS=(
 
   # Phase 6: third-party skill adoption policy
   test_core_states_skill_authority_limits
+
+  # The suite's own coverage
+  test_every_defined_test_is_registered
 )
 
 # ---------------------------------------------------------------------------
@@ -2024,6 +2191,32 @@ test_core_states_skill_authority_limits() {
   assert_text_not_matches "$core" \
     'SKILLS\.md|third-party|adoption review' \
     "the adoption procedure leaking into the always-loaded core"
+}
+
+# ---------------------------------------------------------------------------
+# the suite's own coverage
+# ---------------------------------------------------------------------------
+
+test_every_defined_test_is_registered() {
+  # A test function that nobody added to ALL_TESTS never runs, and says
+  # nothing at all when it stops running. The suite is a sensor like every
+  # other one here: it has to fail loudly rather than quietly shrink.
+  #
+  # Deterministic and Bash-native: the shell is asked what it has defined, and
+  # that is compared against the registry. No file parsing, no globbing, and
+  # no discovery mechanism that would make the registry redundant — the
+  # explicit list stays the thing that decides what runs.
+  local defined registered missing unknown
+  defined=$(declare -F | awk '$3 ~ /^test_/ { print $3 }' | sort)
+  registered=$(printf '%s\n' "${ALL_TESTS[@]}" | sort)
+
+  missing=$(comm -23 <(printf '%s\n' "$defined") <(printf '%s\n' "$registered"))
+  [ -z "$missing" ] \
+    || fail "test functions are defined but not registered in ALL_TESTS" "$missing"
+
+  unknown=$(comm -13 <(printf '%s\n' "$defined") <(printf '%s\n' "$registered"))
+  [ -z "$unknown" ] \
+    || fail "ALL_TESTS names tests that are not defined" "$unknown"
 }
 
 # ---------------------------------------------------------------------------

@@ -80,6 +80,12 @@ Per-file states:
   BLOCKED    The kit's own managed source is uncommitted or unversioned, so
              no honest provenance can be recorded. Nothing is written.
 
+  .genesis/PROJECT.md is project-owned, so it is CURRENT whenever it exists.
+  Where the kit's authoring prompts are still present in it, how many is
+  reported alongside that state as information only: "possible" because a
+  leftover prompt is a mechanical signal, not a finding that the map is
+  incomplete. It never affects the exit code, and nothing edits the file.
+
 Project links (reported, never written):
   .genesis/CHILDREN.md   A parent project's explicit list of its children.
   .genesis/PARENT.md     A child project's explicit consent to one parent.
@@ -855,10 +861,28 @@ CLAUDE_BLOCK_SRC="$INSTALL_SRC/CLAUDE.md.block"
 AGENTS_BLOCK_SRC="$INSTALL_SRC/AGENTS.md.block"
 
 plan_project_md() {
+  local prompts
   if [ ! -f "$PROJECT_MD" ]; then
     printf 'MISSING|will create the skeleton — fill it in before relying on it\n'
-  else
+    return 0
+  fi
+
+  # The template's authoring prompts are italic paragraphs that begin a line,
+  # so a leading "_" is what tells one apart from real project content. This
+  # is deliberately a weak signal: it detects prompts the template shipped and
+  # nothing else — never whether the map is accurate, current, or complete,
+  # which only a human can judge. Reported as information for exactly that
+  # reason: the state stays CURRENT, the exit code is untouched, and the file
+  # is not edited. It is the project's.
+  prompts=$(grep -c '^_' "$PROJECT_MD" 2>/dev/null || true)
+  [ -n "$prompts" ] || prompts=0
+
+  if [ "$prompts" -eq 0 ]; then
     printf 'CURRENT|project-owned; genesis init never overwrites this\n'
+  elif [ "$prompts" -eq 1 ]; then
+    printf 'CURRENT|project-owned; 1 possible unfilled authoring prompt detected\n'
+  else
+    printf 'CURRENT|project-owned; %s possible unfilled authoring prompts detected\n' "$prompts"
   fi
 }
 

@@ -40,6 +40,31 @@ not just examples.
 6. **Tell the user, in a few plain sentences:** what changed, what was
    verified and how, what remains open or unverified, and whether anything
    was committed.
+7. **Say where the working method got in the way, if it did.** Where Genesis
+   or this project's Genesis context materially slowed or misled this
+   session — a pointer that led somewhere wrong, a declared command that does
+   not exist, guidance that conflicted with itself, a rule that could not
+   actually be followed, context that was stale or misleading — name what you
+   actually hit, concretely. Only what happened in this session: not a review
+   of Genesis, and not a guess at what might go wrong later. Say nothing here
+   when nothing got in the way.
+
+## Steering stays with the user
+
+Step 7 surfaces evidence; it does not act on it. Where what you hit looks
+like the harness itself should change, say so plainly and ask whether the
+user wants to look at it — then stop there.
+
+Do not change Genesis, the project map, project governance, permissions,
+constraints, thresholds, skills, or any other control because a problem was
+observed. Encountering a problem is not authorization to fix the thing that
+caused it. Surfacing the evidence is the whole of the step, and the decision
+about whether and how the working method changes is the user's.
+
+Correcting the work this session is doing is a different thing and is
+ordinary: re-read a source that turned out to be stale, use the command that
+actually exists, follow the rule that actually applies. That is the working
+cycle, not a change to the harness.
 
 ## Honesty gate
 

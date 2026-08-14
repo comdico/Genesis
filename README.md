@@ -115,6 +115,19 @@ text in place. Every authoring prompt in a fresh copy is an italic paragraph
 on its own line, so `grep -n '^_' .genesis/PROJECT.md` lists whatever is still
 unfilled.
 
+`genesis init` counts the same thing and reports it beside the file's state:
+
+```
+.genesis/PROJECT.md   -> CURRENT (project-owned; 14 possible unfilled authoring prompts detected)
+```
+
+That is **information, not a verdict**. The state stays `CURRENT`, the exit
+code is unaffected, and nothing edits the file — a map is the project's to
+write, and Genesis is in no position to judge whether one is finished. The
+word "possible" is doing real work: leftover prompts are evidence a section
+was never filled in, and their absence is no evidence that the map is
+accurate or current. Both remain a human's call.
+
 #### Authorities versus dependencies
 
 Both name something outside the repository, but they answer different
@@ -832,9 +845,19 @@ technical choice, stated in the open, before implementing), trace
 consequences, implement the smallest coherent change, verify for real, report
 honestly what's proven versus inferred versus unverified, and commit only the
 intended change when authorized. Closing the work out — final verification,
-the adversarial check of likely live failures, scope review, and the honest
-end-of-work report — is the `genesis-wrap-up` skill's procedure, which core
-requires and points at rather than restating.
+the adversarial check of likely live failures, scope review, the honest
+end-of-work report, and saying where the working method itself got in the way
+— is the `genesis-wrap-up` skill's procedure, which core requires and points
+at rather than restating.
+
+That last step is the only place Genesis asks about itself, and it stops at
+the evidence. Where a session was slowed or misled by Genesis or by the
+project's own Genesis context, the agent says concretely what it hit and may
+ask whether you want to look at it. It does not change the working method, the
+project map, a constraint, a permission, or a skill because a problem was
+observed — encountering one is not authorization to fix its cause. Whether the
+harness changes, and how, stays a deliberate human edit to this kit, committed
+here and picked up by `genesis init`.
 
 What Genesis deliberately leaves out, and why it stays out of the
 always-loaded file: no external ticket system or wiki dependency (a project
@@ -941,7 +964,25 @@ guarantee from the other side: a filled-in project map written against an
 older template stays byte-for-byte identical across repeated `genesis init`
 runs, including after the kit's template changes. Assertions here are
 structural — a heading's wording may improve, the home it provides may not
-disappear.
+disappear. The authoring-prompt signal is covered from both sides too: a fresh
+map reports its remaining prompts while staying `CURRENT` at exit `0` and
+byte-unchanged, a fully authored map reports nothing extra, and one leftover
+prompt reports as one.
+
+**The wrap-up skill.** Core states the finishing requirement and deliberately
+does not repeat the procedure, which makes the deployed skill the only place
+those steps exist — so each substantive one is asserted against the
+*installed* copy: running the project's real verification, the
+proven/inferred/unverified distinction, committing only when authorized and
+never publishing as a side effect, what the closing report must contain, and
+the harness-friction step together with the steering boundary that keeps the
+decision with the user. The same tests guard that boundary in the other
+direction: none of it may migrate into the always-loaded core.
+
+**The suite itself.** Every defined `test_*` function must be registered in
+`ALL_TESTS`, and every name in `ALL_TESTS` must exist. A test that silently
+stops running is a sensor that stopped sensing, so the suite fails loudly
+rather than quietly shrinking.
 
 **Third-party skill policy.** The one thing this policy puts into the
 always-loaded working method: that a skill supplies procedure rather than
