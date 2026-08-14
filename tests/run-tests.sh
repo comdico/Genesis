@@ -1341,6 +1341,9 @@ ALL_TESTS=(
   test_contradictory_self_identity_resolves_nothing
   test_duplicate_child_ids_are_refused
   test_repeated_identity_fields_fail_safely
+
+  # Phase 6: third-party skill adoption policy
+  test_core_states_skill_authority_limits
 )
 
 # ---------------------------------------------------------------------------
@@ -1969,6 +1972,58 @@ LINK
   assert_rc 0
   assert_link "child alpha" "UNCONFIRMED"
   assert_out_lacks "LINKED"
+}
+
+# ---------------------------------------------------------------------------
+# Phase 6: third-party skill adoption policy
+#
+# The policy is documentation and human procedure; `genesis init` gains no
+# behavior from it. The one thing it puts into the always-loaded working
+# method is the invariant below, and that is what this guards.
+# ---------------------------------------------------------------------------
+
+test_core_states_skill_authority_limits() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  # Asserted against the installed copy, not the kit source: a rule that does
+  # not survive installation does not constrain anyone's work. Matched on the
+  # whitespace-collapsed text, since each statement wraps across lines.
+  local core="$proj/.genesis/GENESIS.md"
+
+  # A skill contributes procedure. It is not a channel for acquiring
+  # authority, however imperatively an outside author wrote it.
+  assert_text_matches "$core" \
+    'skills?[^.]{0,40}(carries|carry|supplies|supply|provides?|holds?)[^.]{0,20}procedure,? (but )?not authority' \
+    "that a skill supplies procedure rather than authority"
+
+  # Authority is the method, the project map *and the live sources it names*,
+  # then skills — the map's own pointers are authority too, not just the map.
+  assert_text_matches "$core" \
+    'live sources[^.]{0,60}authoritative' \
+    "that project-declared live sources are part of that authority"
+
+  # A skill may add to what binds the work; it may never subtract from it.
+  assert_text_matches "$core" \
+    'cannot[^.]{0,60}(widen|relax|weaken|loosen|overrule)' \
+    "that a skill cannot widen a permission or relax a constraint"
+  assert_text_matches "$core" \
+    'constraints only accumulate|nothing lower (loosens|relaxes|weakens)' \
+    "that constraints only accumulate"
+
+  # The failure mode this exists to prevent is the quiet one: an agent
+  # reconciling a skill against a rule it contradicts, and saying nothing.
+  assert_text_matches "$core" \
+    'rather than (quietly|silently) reconciling|(surface|report|name)[^.]{0,60}collides with' \
+    "that a collision is surfaced rather than silently reconciled"
+
+  # Core states the rule and stops there: the adoption procedure itself is
+  # not always-on work, and must not migrate into the always-loaded file.
+  assert_text_not_matches "$core" \
+    'SKILLS\.md|third-party|adoption review' \
+    "the adoption procedure leaking into the always-loaded core"
 }
 
 # ---------------------------------------------------------------------------

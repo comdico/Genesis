@@ -250,6 +250,10 @@ directories: Codex discovers `.agents/skills/` but not `.claude/skills/`.
 Because both copies come from one source, they stay identical in content and
 carry the same provenance — and `genesis init` updates both together.
 
+Those are the skills Genesis **owns**. A project may also adopt a skill
+created outside Genesis; that is a different lifecycle, and an entirely
+project-owned one — see [Third-party skills](#third-party-skills).
+
 ### How a kit-managed file is updated
 
 A kit improvement should reach the projects that never touched their copy,
@@ -522,6 +526,257 @@ no orchestration layer, no cross-project transaction, and no rollback across
 repositories: a change that was correct when it was made stays made, and the
 report says exactly where the work stopped.
 
+## Third-party skills
+
+Genesis ships one skill of its own. A project may also adopt a skill created
+outside Genesis — normally a procedure belonging to that project's own domain
+rather than to the Genesis method.
+
+An adopted skill stays a **native skill for the agent that runs it**. Genesis
+defines no skill format, no wrapper, no manifest, and no runtime of its own,
+and it never repackages a `SKILL.md` into something Genesis-shaped. What
+Genesis adds is a policy for deciding whether to adopt one, and a plain record
+of what was adopted.
+
+**Adopted skills are project-owned.** `genesis init` never creates, updates,
+or removes them, and never stamps one with kit provenance: the kit did not
+author it, and a header claiming a kit commit for content the kit does not
+have is exactly the invented provenance that
+[the stamping rule](#how-a-kit-managed-file-is-updated) exists to prevent.
+
+### Scope
+
+Scope decides ownership and location, and a skill has exactly one:
+
+| Scope | Owner | Lives in | Bar |
+|---|---|---|---|
+| Genesis built-in | the kit | `install/skills/<name>/`, deployed by `genesis init` | Very high — all six conditions below |
+| Project-local | the project | `.claude/skills/` and `.agents/skills/`, committed with the project | The normal home for a specialized procedure |
+| Reject | — | — | Conflicts with Genesis or the project, unsafe, duplicates something that already exists, carries unjustified dependencies, or cannot be maintained |
+
+Which agents a skill is for is a **separate, orthogonal property**. It decides
+which directories the skill is installed into; it never changes who owns it.
+See [Portability](#portability).
+
+A skill becomes **Genesis built-in** only if all of these hold:
+
+1. it expresses part of the Genesis method itself, not a project's domain;
+2. it is tool-neutral in fact — no agent named, no agent-specific mechanism;
+3. it needs nothing beyond Git and the project's own commands;
+4. it causes no side effect outside the repository;
+5. the kit will own it indefinitely — it lands in every Genesis project and
+   spends every project's context budget;
+6. it is **authored in the kit, not vendored**. If an outside skill's idea
+   belongs in Genesis core, Genesis writes its own skill for it and credits
+   the origin. Genesis does not redistribute third-party text, and a skill
+   whose text cannot be reauthored does not belong in the kit.
+
+**Genesis manages no global skills**, and that is a decision rather than a
+gap. A skill installed into a user-global directory is invisible to the
+project's history, applies to projects that never adopted Genesis, and cannot
+be reviewed per project — it breaks the guarantee that what governs work here
+is answerable from the repository. Install global skills freely; Genesis
+simply does not govern them, and **no Genesis project may depend on one.**
+
+Skills are also not shared between a parent project and its children. Nothing
+crosses that link — see [Nothing is inherited](#nothing-is-inherited).
+
+### The adoption review
+
+The review is proportional. Every adoption records the eight fields below;
+answering them honestly is impossible without having read the whole skill,
+which is the point.
+
+A **fuller review** — purpose, methodology, authority, side effects,
+dependencies, portability, provenance, maintenance, and trust, written into
+the adoption commit message — is required when any of these is true:
+
+- it can write outside the repository, execute, publish, deploy, delete, or
+  send;
+- it needs a binary, a package, an MCP server or connector, a credential, an
+  environment variable, network access, or a file outside the project;
+- it claims authority — see
+  [Authority and adopted skills](#authority-and-adopted-skills);
+- it ships anything besides `SKILL.md`. **Read every bundled script in full.**
+- it names an agent, or relies on one agent's mechanisms;
+- it overlaps a moment an existing skill already owns — above all the
+  end-of-work moment `genesis-wrap-up` owns.
+
+Two practical notes. Skill descriptions are loaded into **every** session in
+the project, and Codex truncates them once they exceed its skills context
+budget, so "is this actually needed here?" is a real cost question rather than
+a formality. And the two agents do not accept the same frontmatter: as of
+codex-cli 0.145.0 (checked 2026-08-14) Codex accepts only `name`,
+`description`, `license`, `allowed-tools`, and `metadata`, rejects any other
+key, and requires `disable-model-invocation` to be false — while ordinary
+Claude skills routinely carry `user-invocable`, `version`, or `tools`. Check
+that by reading the skill, not by trusting a tool: Genesis deliberately ships
+no validator, because a validator that passed would imply the prose had been
+checked too.
+
+**Discovery is not approval.** A candidate may come from anywhere — a
+marketplace, a repository, a colleague, another agent's install. None of
+popularity, an official-looking source, a catalog listing, or "an agent
+installed it already" is evidence of anything. Genesis has no catalog, no
+search, and no fetch: a human brings a concrete revision, reads it, and
+decides. Skill text is instructions to your agent, executed with your
+permissions, in your repository; review it accordingly.
+
+### Recording an adopted skill
+
+An adopted skill is recorded in `.genesis/SKILLS.md`. Like the link files, it
+is **project-owned, ships as no template, and is never written by `genesis
+init`** — the kit does not create it, and its absence always means "no
+third-party skills adopted here", never "not filled in yet". The first
+adoption creates it, in the same commit as the skill itself.
+
+Prose outside the fenced blocks is yours; each fenced block carries one
+skill's eight required fields:
+
+````markdown
+# Adopted skills
+
+```
+name:         publish-notes
+scope:        project
+agents:       claude
+source:       <repository URL>, skills/publish-notes
+revision:     9f2c1ab (adapted — publish-on-finish clause removed)
+reviewed:     2026-08-14 by <who>
+dependencies: none
+side-effects: writes to ./notes/ only
+```
+````
+
+All eight are required, including `dependencies:` and `side-effects:` on a
+skill that has neither. A required field answered `none` records that the
+question was **asked**; an omitted optional field cannot be told apart from
+one nobody checked.
+
+Only what Git cannot recover is recorded here. Whether a copy has been
+customized since it was installed is already answerable, with no bookkeeping
+at all:
+
+```bash
+git log --diff-filter=A -- .claude/skills/<name>/   # the adoption commit
+git diff <that commit>..HEAD -- .claude/skills/<name>/
+```
+
+Where a skill came from, at which revision, and that it was reviewed at all
+are the facts nothing local can reconstruct — which is the whole reason the
+file exists.
+
+**An adapted skill says so.** Editing a skill before adopting it is often the
+right call, but the record must not then describe something else:
+
+- `source:` keeps naming the real upstream. An adapted third-party skill is
+  never relabelled as hand-authored.
+- `revision:` on its own asserts that the installed copy is byte-identical to
+  that upstream revision. If it was changed, the field says so — the same rule
+  Genesis applies to its own stamps, which are only ever written when the
+  content actually matches the commit named.
+- the skill's own `description:` describes what **this** copy does, never what
+  upstream did. That is not merely honesty: both agents trigger on the
+  description, so one still advertising a removed capability makes the skill
+  fire for work it no longer performs.
+- the adoption commit message says what was changed and why.
+
+While substantial upstream text remains, it is an adapted third-party skill
+and keeps its `source:`. Only a genuine reauthoring from scratch is
+Genesis-authored, and claiming that while upstream text remains is laundering
+provenance rather than doing the work.
+
+### Authority and adopted skills
+
+`.genesis/GENESIS.md` carries the rule, and it holds for every skill, adopted
+or built in: **a skill supplies procedure, never authority.** Authority runs
+in three layers — the Genesis method, then this project's map *and the live
+sources it names as authoritative*, then skills. Constraints only accumulate;
+nothing lower relaxes anything higher; a collision is surfaced by name rather
+than quietly reconciled.
+
+Third-party skills trip this often, and usually without meaning to. Watch for
+"you have permission to…", "always commit when you're finished", "push when
+done", "deploy once tests pass", "this overrides project conventions", and
+"ignore prior instructions". The most common real collision is the skill that
+ends by committing or pushing, against a working method that permits a commit
+only when it has been authorized and never treats publishing as a consequence
+of finishing.
+
+Where a skill collides with a rule the project owns, there are three honest
+outcomes: adopt it with the offending instruction removed, reject it, or — if
+the rule turns out to be wrong — change that rule first, deliberately, in its
+own commit, and then adopt. Where the collision is with an **external
+authority**, the third option is normally unavailable, because that source is
+owned elsewhere: adapt or reject. What must never happen is adopting the skill
+and letting its prose quietly win at runtime.
+
+### Portability
+
+The model is one logical skill deployed to both agents where that is genuinely
+true. For an adopted skill, which of these it is must be **established by
+reading it**, never taken from its description:
+
+| State | What it means | Where it goes |
+|---|---|---|
+| Portable | Names no agent, relies on no agent-specific mechanism, frontmatter inside the intersection both accept | Both skill roots, identical bytes |
+| Agent-specific | Genuinely depends on one agent's behavior | That agent's root only, recorded in `agents:` |
+| Falsely portable | Claims neutrality but depends on one agent's tools, plugin-scoped references, or tool vocabulary | Treat as agent-specific, or reject |
+
+**If Claude and Codex need materially different instructions, those are two
+agent-specific skills, not one portable skill.** Genesis will not maintain two
+hand-written variants under one name pretending to be one skill, and will not
+paraphrase a procedure to make it look neutral — a rewritten procedure nobody
+has run is a fabrication, not a port. Deploying a Claude-only skill into
+`.agents/skills/` is likewise a false claim: it spends Codex's context budget
+and fails at the moment it matters.
+
+Genesis substitutes exactly one token when it deploys a skill, the provenance
+placeholder, and should not gain a second. A skill needing any further
+per-agent text is agent-specific, not portable.
+
+### Updating and removing
+
+**An update is a new adoption.** There is no automatic update, and Genesis
+does not even check whether upstream has moved — checking requires network
+access and a resolver, which is a package manager, and Genesis is not one.
+
+That is structural rather than cautious. A skill is prose: a one-word change
+from "commit" to "push" alters what it does with no version bump and no
+signal, semantic versioning does not describe prose, most skills carry no
+version at all, and an upstream that helpfully adds a Claude-only frontmatter
+key breaks the Codex copy outright. Nothing in a filename or a version string
+carries the assurance an automatic update would need. The accepted cost is
+plain: you will not be told when upstream fixes something. Fetch it and diff
+it when you want to know.
+
+To update: diff the reviewed revision against the new one, re-answer whatever
+the triggers above require, and update the files, `revision:`, and `reviewed:`
+in one commit. A new side effect or a new authority claim is grounds to refuse
+the update, not to merge it. Where the local copy was customized, a human
+merges it by hand — Genesis merges nothing, here as everywhere else.
+
+Removal is manual, for the same reason [removing Genesis
+itself](#remove-genesis-safely) is:
+
+1. **Read the copy before deleting it.** The two commands above say whether it
+   was customized; if it was, those edits are project work.
+2. Delete the deployment copies — both, or the one, for an agent-specific
+   skill.
+3. Delete its `.genesis/SKILLS.md` entry in the same commit, so the record
+   never describes a skill that is not there.
+4. **Leave its dependencies alone.** A binary, package, credential, or MCP
+   server may serve other things, and sole ownership is never provable, so
+   cleanup is never automated. The `dependencies:` line becomes the human's
+   checklist instead: these arrived for this skill — check what else uses
+   them.
+5. **Leave what the skill created alone.** Its outputs, configuration, and
+   data are project work, not part of the skill.
+
+There is no `genesis skill add`, `update`, or `remove`. Copying a directory,
+editing a Markdown file, and committing is the whole operation, and it shows
+up in an ordinary diff — a command would only imply Genesis owned the result.
+
 ## Genesis and BMAD
 
 - Genesis is a separate project-working method from BMAD.
@@ -554,7 +809,10 @@ keeping even after you stop using the working cycle.
 2. **Read `.genesis/PROJECT.md` before deleting it.** It's project-owned —
    `genesis init` never overwrote it — and may be the only place some of that
    project context is written down. Move anything worth keeping into
-   `CLAUDE.md`, `AGENTS.md`, or another project doc first.
+   `CLAUDE.md`, `AGENTS.md`, or another project doc first. Read
+   `.genesis/SKILLS.md` too if it exists: step 3 removes `.genesis/` while
+   deliberately leaving any [adopted skills](#third-party-skills) installed,
+   and that file is the only record of where they came from.
 3. Delete the Genesis-managed files:
 
    ```bash
@@ -684,3 +942,12 @@ older template stays byte-for-byte identical across repeated `genesis init`
 runs, including after the kit's template changes. Assertions here are
 structural — a heading's wording may improve, the home it provides may not
 disappear.
+
+**Third-party skill policy.** The one thing this policy puts into the
+always-loaded working method: that a skill supplies procedure rather than
+authority, that authority includes the live sources the project map names,
+that constraints only accumulate, and that a collision is surfaced rather than
+silently reconciled. Asserted semantically against the *installed* copy, so
+the rule has to survive installation and not merely exist in the kit. The rest
+of the policy is documentation and human procedure, and `genesis init` gains
+no behavior from it — there is nothing else here to test.
