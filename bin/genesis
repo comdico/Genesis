@@ -14,10 +14,16 @@
 set -euo pipefail
 
 KIT_HOME="${GENESIS_KIT_HOME:-$HOME/Documents/_Projects/Genesis/genesis-kit}"
-INSTALL_SRC="$KIT_HOME/install"
 
 MARKER_START="<!-- Genesis: managed block start"
-MARKER_END="<!-- Genesis: managed block end -->"
+
+# Exit codes. See usage() for the contract these promise to callers.
+EXIT_CURRENT=0
+EXIT_ERROR=1
+EXIT_DRIFT=3
+EXIT_UPDATE=4
+EXIT_MISSING=5
+EXIT_KIT_UNUSABLE=6
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -37,11 +43,57 @@ Install or update the project-local Genesis working method in a Git project.
   genesis init --check      Report installed state without writing anything
   genesis init --help       Show this message
 
+Per-file states:
+  MISSING    Not installed here yet (file absent, or CLAUDE.md's managed
+             block absent). `genesis init` will install it.
+  CURRENT    Installed copy already matches the current kit. No-op.
+  UPDATE     Installed copy still matches the kit revision it was installed
+             from, and the kit has moved on since. Safe to update in place.
+  LOCAL      Installed copy was hand-edited; the kit has not changed since
+             it was installed. Left untouched.
+  CONFLICT   Both the installed copy and the kit changed since installation,
+             or the installed copy's provenance cannot be reconstructed.
+             Left untouched — never overwritten, never guessed.
+  BLOCKED    The kit's own managed source is uncommitted or unversioned, so
+             no honest provenance can be recorded. Nothing is written.
+
+One invocation is one transaction:
+  BLOCKED or CONFLICT in any managed file stops the whole run — nothing is
+  written, including files listed as MISSING or UPDATE that would have been
+  safe on their own. LOCAL does not stop other files: a customized file
+  whose kit source has not changed says nothing about the rest.
+
+Provenance:
+  Managed files are stamped with the full Git commit SHA they came from.
+  Abbreviated SHAs written by earlier versions are still accepted, provided
+  they still resolve to exactly one commit in the kit repository; an
+  ambiguous or unknown one is a CONFLICT, never a guess.
+
+Exit codes (highest-precedence state wins, in this order):
+  6  BLOCKED  — kit source unusable; commit the kit before installing
+  3  DRIFT    — at least one LOCAL or CONFLICT file; nothing overwritten
+  5  MISSING  — Genesis is not installed here, or the install is incomplete
+  4  UPDATE   — a safe kit update is available
+  0  CURRENT  — installation matches the current kit (or the run succeeded)
+  1  ERROR    — usage or environment error (no kit, not a Git project)
+
+With --check nothing is written and the code reports the state as found.
+Without --check the code reports the state after applying what was safe.
+
 Environment:
   GENESIS_KIT_HOME   Path to the Genesis kit repo
                       (default: ~/Documents/_Projects/Genesis/genesis-kit)
 EOF
 }
+
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/genesis.XXXXXX")
+trap 'rm -rf "$TMPROOT"' EXIT
+# Distinct scratch path. Must not rely on a counter: callers run inside
+# command substitutions, where a shared counter would never advance.
+tmpfile() { mktemp "$TMPROOT/scratch.XXXXXX"; }
+
+# Canonical absolute path of an existing directory.
+abs_dir() { (cd "$1" && pwd -P); }
 
 # Find the git root for a starting directory. Fails loudly if not in a repo.
 find_git_root() {
@@ -53,17 +105,7 @@ find_git_root() {
   printf '%s\n' "$root"
 }
 
-kit_source_label() {
-  if [ -d "$KIT_HOME/.git" ]; then
-    local hash
-    hash=$(git -C "$KIT_HOME" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-    printf 'commit %s' "$hash"
-  else
-    printf 'unversioned kit copy'
-  fi
-}
-
-# Atomically write $2 (content, via stdin) to path $1.
+# Atomically write stdin to path $1.
 atomic_write() {
   local dest="$1"
   local dir
@@ -79,27 +121,15 @@ atomic_write() {
 # wherever it appears in the file -- GENESIS.md carries it on line 1, the
 # skill file carries it after its YAML frontmatter) to a fixed placeholder,
 # so two copies stamped with different commits/dates can still compare equal
-# on everything that actually matters.
+# on everything that actually matters. The kit's own unstamped source line
+# ("... source: GENESIS_SOURCE_PLACEHOLDER -->") normalizes to the same
+# placeholder, so kit sources and installed copies are directly comparable.
 normalize_provenance() {
   sed -E 's/^<!-- Genesis kit source:.*-->$/<!-- Genesis kit source: STAMP -->/'
 }
 
-# Compare file $1 to stdin content, ignoring provenance-header differences.
-# Returns 0 if the two are identical once provenance lines are normalized.
-bodies_match() {
-  local existing="$1"
-  local new_tmp
-  new_tmp=$(mktemp)
-  cat > "$new_tmp"
-  local result=1
-  if [ -f "$existing" ]; then
-    if diff -q <(normalize_provenance < "$existing") <(normalize_provenance < "$new_tmp") >/dev/null 2>&1; then
-      result=0
-    fi
-  fi
-  rm -f "$new_tmp"
-  return $result
-}
+# Write the provenance-normalized form of file $1 to file $2.
+normalize_to() { normalize_provenance < "$1" > "$2"; }
 
 # Stamp a kit source file's GENESIS_SOURCE_PLACEHOLDER (wherever it appears)
 # with the real source label and install date.
@@ -108,22 +138,110 @@ stamp_provenance() {
 }
 
 # ---------------------------------------------------------------------------
+# kit provenance
+#
+# A managed source file may only be stamped with a commit whose content it
+# actually matches. Anything else invents provenance that can never be
+# reconstructed, which is what makes a later three-way comparison possible.
+# ---------------------------------------------------------------------------
+
+KIT_GIT_ROOT=""
+KIT_HEAD=""
+KIT_HEAD_SHORT=""
+
+detect_kit_git() {
+  local root
+  root=$(git -C "$KIT_HOME" rev-parse --show-toplevel 2>/dev/null) || return 0
+  git -C "$KIT_HOME" rev-parse --verify HEAD >/dev/null 2>&1 || return 0
+  KIT_GIT_ROOT=$(abs_dir "$root")
+  KIT_HEAD=$(git -C "$KIT_GIT_ROOT" rev-parse HEAD)
+  KIT_HEAD_SHORT=$(git -C "$KIT_GIT_ROOT" rev-parse --short HEAD)
+}
+
+# Path of an absolute kit source file relative to the kit's git root.
+kit_rel_path() {
+  local p="$1" rel
+  [ -n "$KIT_GIT_ROOT" ] || return 1
+  rel="${p#"$KIT_GIT_ROOT"/}"
+  [ "$rel" != "$p" ] || return 1
+  printf '%s\n' "$rel"
+}
+
+# "clean" | "dirty" | "unversioned" for one managed kit source file.
+# Only this file's state matters: an unrelated dirty file (README, notes)
+# does not make a reproducible managed source unusable.
+source_state() {
+  local src="$1" rel
+  rel=$(kit_rel_path "$src") || { printf 'unversioned\n'; return 0; }
+  if ! git -C "$KIT_GIT_ROOT" cat-file -e "HEAD:$rel" 2>/dev/null; then
+    printf 'unversioned\n'
+    return 0
+  fi
+  if git -C "$KIT_GIT_ROOT" diff --quiet HEAD -- "$rel" 2>/dev/null; then
+    printf 'clean\n'
+  else
+    printf 'dirty\n'
+  fi
+}
+
+# Read the commit recorded in an installed file's provenance line. Current
+# installs stamp the full SHA; abbreviated SHAs written by earlier versions
+# are still read, and resolved (or rejected as ambiguous) below.
+# Fails if the file carries no parseable "commit <sha>" stamp.
+installed_commit() {
+  local sha
+  sha=$(awk '
+    /^<!-- Genesis kit source: commit [0-9a-fA-F]+/ {
+      s = $0
+      sub(/^<!-- Genesis kit source: commit /, "", s)
+      sub(/[^0-9a-fA-F].*$/, "", s)
+      print s
+      exit
+    }' "$1")
+  [ -n "$sha" ] || return 1
+  printf '%s\n' "$sha"
+}
+
+# Reconstruct, on stdout, the kit source an installed file was installed
+# from. Fails whenever that cannot be established exactly: no stamp, no kit
+# git repo, unknown or ambiguous commit, or a commit that did not contain
+# this path. `rev-parse --verify` is what rejects an abbreviated legacy SHA
+# that no longer resolves to exactly one commit — that becomes a CONFLICT,
+# never a guess at which commit was meant.
+original_source() {
+  local installed="$1" src="$2" sha rel
+  [ -n "$KIT_GIT_ROOT" ] || return 1
+  sha=$(installed_commit "$installed") || return 1
+  rel=$(kit_rel_path "$src") || return 1
+  git -C "$KIT_GIT_ROOT" rev-parse --verify --quiet "$sha^{commit}" >/dev/null 2>&1 || return 1
+  git -C "$KIT_GIT_ROOT" cat-file -e "$sha:$rel" 2>/dev/null || return 1
+  git -C "$KIT_GIT_ROOT" show "$sha:$rel" 2>/dev/null || return 1
+}
+
+# ---------------------------------------------------------------------------
 # argument parsing
 # ---------------------------------------------------------------------------
 
 if [ $# -lt 1 ]; then
   usage
-  exit 1
+  exit "$EXIT_ERROR"
 fi
 
 SUBCOMMAND="$1"
 shift || true
 
-if [ "$SUBCOMMAND" != "init" ]; then
-  err "unknown command '$SUBCOMMAND' (only 'init' is supported)"
-  usage
-  exit 1
-fi
+case "$SUBCOMMAND" in
+  --help|-h)
+    usage
+    exit 0
+    ;;
+  init) ;;
+  *)
+    err "unknown command '$SUBCOMMAND' (only 'init' is supported)"
+    usage
+    exit "$EXIT_ERROR"
+    ;;
+esac
 
 TARGET_START="$PWD"
 CHECK_ONLY=0
@@ -132,7 +250,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --path)
       shift
-      [ $# -gt 0 ] || { err "--path requires a directory argument"; exit 1; }
+      [ $# -gt 0 ] || { err "--path requires a directory argument"; exit "$EXIT_ERROR"; }
       TARGET_START="$1"
       ;;
     --check)
@@ -145,7 +263,7 @@ while [ $# -gt 0 ]; do
     *)
       err "unknown argument '$1'"
       usage
-      exit 1
+      exit "$EXIT_ERROR"
       ;;
   esac
   shift
@@ -155,25 +273,38 @@ done
 # preconditions
 # ---------------------------------------------------------------------------
 
-if [ ! -d "$INSTALL_SRC" ]; then
+if [ ! -d "$KIT_HOME" ] || [ ! -d "$KIT_HOME/install" ]; then
   err "kit not found at $KIT_HOME (set GENESIS_KIT_HOME to override)"
-  exit 1
+  exit "$EXIT_ERROR"
 fi
+
+KIT_HOME=$(abs_dir "$KIT_HOME")
+INSTALL_SRC="$KIT_HOME/install"
 
 TARGET_ROOT=$(find_git_root "$TARGET_START") || {
   err "'$TARGET_START' is not inside a Git project (no repository root found)"
-  exit 1
+  exit "$EXIT_ERROR"
 }
 
-SOURCE_LABEL=$(kit_source_label)
+detect_kit_git
 
-info "Genesis kit: $KIT_HOME ($SOURCE_LABEL)"
+if [ -n "$KIT_GIT_ROOT" ]; then
+  # Stamp the full SHA: an abbreviation is only unique until the kit grows
+  # the commit that collides with it, and provenance has to stay
+  # reconstructable for the life of the installed file.
+  SOURCE_LABEL="commit $KIT_HEAD"
+  KIT_BANNER="commit $KIT_HEAD_SHORT"
+else
+  SOURCE_LABEL="unversioned kit copy"
+  KIT_BANNER="not a Git repository — managed files cannot be installed"
+fi
+
+info "Genesis kit: $KIT_HOME ($KIT_BANNER)"
 info "Target project: $TARGET_ROOT"
 info ""
 
 # ---------------------------------------------------------------------------
-# plan: decide CREATE / UPDATE / SKIP / CONFLICT / EXISTS-UNTOUCHED for each
-# managed path, without writing anything yet.
+# plan: classify each managed path without writing anything yet.
 # ---------------------------------------------------------------------------
 
 CLAUDE_MD="$TARGET_ROOT/CLAUDE.md"
@@ -183,112 +314,216 @@ SKILL_MD="$TARGET_ROOT/.claude/skills/genesis-wrap-up/SKILL.md"
 
 plan_claude_md() {
   if [ ! -f "$CLAUDE_MD" ]; then
-    echo "CREATE"
+    printf 'MISSING|not installed — will create with the managed block\n'
   elif grep -qF "$MARKER_START" "$CLAUDE_MD" 2>/dev/null; then
-    echo "SKIP (managed block already present)"
+    printf 'CURRENT|managed block already present\n'
   else
-    echo "UPDATE (append managed block; existing content preserved)"
-  fi
-}
-
-plan_managed_file() {
-  local dest="$1"
-  local src="$2"
-  if [ ! -f "$dest" ]; then
-    echo "CREATE"
-    return
-  fi
-  if bodies_match "$dest" < "$src"; then
-    echo "UPDATE (header only; content unchanged)"
-  else
-    echo "CONFLICT (installed copy differs from kit — left untouched)"
+    printf 'MISSING|managed block absent — will append; existing content preserved\n'
   fi
 }
 
 plan_project_md() {
   if [ ! -f "$PROJECT_MD" ]; then
-    echo "CREATE (skeleton — fill in before relying on it)"
+    printf 'MISSING|will create the skeleton — fill it in before relying on it\n'
   else
-    echo "SKIP (project-owned; genesis init never overwrites this)"
+    printf 'CURRENT|project-owned; genesis init never overwrites this\n'
   fi
 }
 
-PLAN_CLAUDE=$(plan_claude_md)
-PLAN_GENESIS=$(plan_managed_file "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md")
-PLAN_SKILL=$(plan_managed_file "$SKILL_MD" "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md")
-PLAN_PROJECT=$(plan_project_md)
+# Three-way classification of one kit-managed, provenance-stamped file:
+# the installed copy, the current kit source, and the kit source as it was
+# at the commit the installed copy records.
+plan_managed_file() {
+  local dest="$1" src="$2"
+  local sstate n_dest n_src n_orig
+
+  sstate=$(source_state "$src")
+  case "$sstate" in
+    dirty)
+      printf 'BLOCKED|kit source has uncommitted changes — commit it so provenance is reconstructable\n'
+      return 0
+      ;;
+    unversioned)
+      printf 'BLOCKED|kit source is not committed in a Git kit — provenance cannot be recorded\n'
+      return 0
+      ;;
+  esac
+
+  if [ ! -f "$dest" ]; then
+    printf 'MISSING|not installed — will install from the current kit\n'
+    return 0
+  fi
+
+  n_dest=$(tmpfile); normalize_to "$dest" "$n_dest"
+  n_src=$(tmpfile); normalize_to "$src" "$n_src"
+
+  if cmp -s "$n_dest" "$n_src"; then
+    printf 'CURRENT|matches the current kit\n'
+    return 0
+  fi
+
+  local raw_orig
+  raw_orig=$(tmpfile)
+  if ! original_source "$dest" "$src" > "$raw_orig" 2>/dev/null; then
+    printf 'CONFLICT|installed copy differs from the kit and its original source cannot be reconstructed\n'
+    return 0
+  fi
+  n_orig=$(tmpfile); normalize_to "$raw_orig" "$n_orig"
+
+  if cmp -s "$n_dest" "$n_orig"; then
+    printf 'UPDATE|installed copy is unmodified; the kit has changed since — safe to update\n'
+  elif cmp -s "$n_src" "$n_orig"; then
+    printf 'LOCAL|locally customized; the kit has not changed since install — left untouched\n'
+  else
+    printf 'CONFLICT|the installed copy and the kit both changed since install — left untouched\n'
+  fi
+}
+
+PLAN_LABELS=()
+PLAN_STATES=()
+PLAN_DETAILS=()
+
+add_plan() {
+  local label="$1" result="$2"
+  PLAN_LABELS+=("$label")
+  PLAN_STATES+=("${result%%|*}")
+  PLAN_DETAILS+=("${result#*|}")
+}
+
+add_plan "CLAUDE.md" "$(plan_claude_md)"
+add_plan ".genesis/GENESIS.md" "$(plan_managed_file "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md")"
+add_plan ".genesis/PROJECT.md" "$(plan_project_md)"
+add_plan ".claude/skills/genesis-wrap-up/SKILL.md" \
+  "$(plan_managed_file "$SKILL_MD" "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md")"
+
+state_of() {
+  local want="$1" i
+  for i in "${!PLAN_LABELS[@]}"; do
+    if [ "${PLAN_LABELS[$i]}" = "$want" ]; then
+      printf '%s\n' "${PLAN_STATES[$i]}"
+      return 0
+    fi
+  done
+  return 0
+}
+
+has_state() {
+  local want="$1" s
+  for s in "${PLAN_STATES[@]}"; do
+    if [ "$s" = "$want" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
 
 info "Plan:"
-info "  CLAUDE.md                              -> $PLAN_CLAUDE"
-info "  .genesis/GENESIS.md                    -> $PLAN_GENESIS"
-info "  .genesis/PROJECT.md                    -> $PLAN_PROJECT"
-info "  .claude/skills/genesis-wrap-up/SKILL.md -> $PLAN_SKILL"
+for i in "${!PLAN_LABELS[@]}"; do
+  printf '  %-40s -> %s (%s)\n' "${PLAN_LABELS[$i]}" "${PLAN_STATES[$i]}" "${PLAN_DETAILS[$i]}"
+done
 info ""
 
+# Highest-precedence state wins: a blocked kit source has to be fixed before
+# anything else can be judged; drift is the thing a human must resolve; a
+# missing install is more fundamental than an available update.
+summarize() {
+  if has_state BLOCKED; then
+    printf 'BLOCKED|kit source unusable; nothing can be installed or updated from it|%s\n' "$EXIT_KIT_UNUSABLE"
+  elif has_state CONFLICT || has_state LOCAL; then
+    printf 'DRIFT|kit-managed files were left untouched; review them by hand|%s\n' "$EXIT_DRIFT"
+  elif has_state MISSING; then
+    printf 'MISSING|Genesis is not installed here, or the installation is incomplete|%s\n' "$EXIT_MISSING"
+  elif has_state UPDATE; then
+    printf 'UPDATE|a safe kit update is available|%s\n' "$EXIT_UPDATE"
+  else
+    printf 'CURRENT|installation matches the current kit|%s\n' "$EXIT_CURRENT"
+  fi
+}
+
 if [ "$CHECK_ONLY" -eq 1 ]; then
+  SUMMARY=$(summarize)
+  SUMMARY_STATE="${SUMMARY%%|*}"
+  SUMMARY_REST="${SUMMARY#*|}"
+  info "Summary: $SUMMARY_STATE — ${SUMMARY_REST%|*}"
   info "(--check: no files written)"
-  case "$PLAN_GENESIS$PLAN_SKILL" in
-    *CONFLICT*) exit 3 ;;
-    *) exit 0 ;;
-  esac
+  exit "${SUMMARY##*|}"
 fi
 
 # ---------------------------------------------------------------------------
 # apply
 # ---------------------------------------------------------------------------
 
-CONFLICTS=0
+# One invocation is one transaction. BLOCKED or CONFLICT anywhere stops
+# every write, including the ones that would have been safe on their own: a
+# project left half-updated around an unresolved file is harder to reason
+# about than one left entirely alone. LOCAL is deliberately not a stopper —
+# a customized file whose kit source has not changed says nothing about
+# whether the rest of the installation can move forward.
+if has_state BLOCKED; then
+  info "Nothing written."
+  err "the kit's own managed sources are not in a state that can be installed from."
+  err "commit the kit's install/ changes (or point GENESIS_KIT_HOME at a committed kit)"
+  err "and re-run — Genesis will not stamp a file with provenance it cannot reconstruct."
+  exit "$EXIT_KIT_UNUSABLE"
+fi
+
+if has_state CONFLICT; then
+  info "Nothing written."
+  err "a kit-managed file is in conflict, so this run wrote nothing at all —"
+  err "including any file listed above as MISSING or UPDATE."
+  err "resolve the conflicted file by hand, then re-run to apply the rest."
+  exit "$EXIT_DRIFT"
+fi
+
 TODAY=$(date +%Y-%m-%d)
 
-# CLAUDE.md
-case "$PLAN_CLAUDE" in
-  CREATE)
-    cat "$INSTALL_SRC/CLAUDE.md.block" | atomic_write "$CLAUDE_MD"
-    info "wrote $CLAUDE_MD"
-    ;;
-  UPDATE*)
-    tmp=$(mktemp)
-    cat "$CLAUDE_MD" > "$tmp"
-    printf '\n' >> "$tmp"
-    cat "$INSTALL_SRC/CLAUDE.md.block" >> "$tmp"
-    cat "$tmp" | atomic_write "$CLAUDE_MD"
-    rm -f "$tmp"
-    info "updated $CLAUDE_MD (existing content preserved, block appended)"
+case "$(state_of "CLAUDE.md")" in
+  MISSING)
+    if [ ! -f "$CLAUDE_MD" ]; then
+      atomic_write "$CLAUDE_MD" < "$INSTALL_SRC/CLAUDE.md.block"
+      info "wrote $CLAUDE_MD"
+    else
+      tmp=$(tmpfile)
+      cat "$CLAUDE_MD" > "$tmp"
+      printf '\n' >> "$tmp"
+      cat "$INSTALL_SRC/CLAUDE.md.block" >> "$tmp"
+      atomic_write "$CLAUDE_MD" < "$tmp"
+      info "updated $CLAUDE_MD (existing content preserved, block appended)"
+    fi
     ;;
   *)
-    info "left $CLAUDE_MD untouched"
+    info "left $CLAUDE_MD untouched (managed block already present)"
     ;;
 esac
 
-# .genesis/GENESIS.md
-case "$PLAN_GENESIS" in
-  CREATE|UPDATE*)
-    stamp_provenance < "$INSTALL_SRC/GENESIS.md" | atomic_write "$GENESIS_MD"
-    info "wrote $GENESIS_MD"
-    ;;
-  *)
-    info "left $GENESIS_MD untouched (locally customized — see CONFLICT above)"
-    CONFLICTS=1
-    ;;
-esac
+apply_managed_file() {
+  local label="$1" dest="$2" src="$3" state
+  state=$(state_of "$label")
+  case "$state" in
+    MISSING|UPDATE)
+      mkdir -p "$(dirname "$dest")"
+      stamp_provenance < "$src" | atomic_write "$dest"
+      info "wrote $dest ($SOURCE_LABEL)"
+      ;;
+    CURRENT)
+      info "left $dest untouched (already matches the current kit)"
+      ;;
+    LOCAL)
+      info "left $dest untouched (locally customized — the kit has not changed since install)"
+      ;;
+    *)
+      info "left $dest untouched (CONFLICT — resolve by hand)"
+      ;;
+  esac
+}
 
-# .claude/skills/genesis-wrap-up/SKILL.md
-case "$PLAN_SKILL" in
-  CREATE|UPDATE*)
-    mkdir -p "$(dirname "$SKILL_MD")"
-    stamp_provenance < "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md" | atomic_write "$SKILL_MD"
-    info "wrote $SKILL_MD"
-    ;;
-  *)
-    info "left $SKILL_MD untouched (locally customized — see CONFLICT above)"
-    CONFLICTS=1
-    ;;
-esac
+apply_managed_file ".genesis/GENESIS.md" "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md"
+apply_managed_file ".claude/skills/genesis-wrap-up/SKILL.md" "$SKILL_MD" \
+  "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md"
 
-# .genesis/PROJECT.md
-case "$PLAN_PROJECT" in
-  CREATE*)
-    cat "$INSTALL_SRC/PROJECT.md.template" | atomic_write "$PROJECT_MD"
+case "$(state_of ".genesis/PROJECT.md")" in
+  MISSING)
+    atomic_write "$PROJECT_MD" < "$INSTALL_SRC/PROJECT.md.template"
     info "wrote $PROJECT_MD (skeleton — fill in project-specific context)"
     ;;
   *)
@@ -300,10 +535,16 @@ info ""
 info "Next steps:"
 info "  1. If .genesis/PROJECT.md was just created, fill it in before relying on it."
 info "  2. Run 'claude' from $TARGET_ROOT — CLAUDE.md now imports the Genesis method automatically."
-if [ "$CONFLICTS" -eq 1 ]; then
+
+# CONFLICT is already handled by the transaction gate above and cannot reach
+# here; it stays in the condition so that removing that gate can never make a
+# drifted installation report CURRENT.
+if has_state LOCAL || has_state CONFLICT; then
   info ""
-  info "One or more installed files differ from the kit and were left untouched — review them by hand."
-  exit 3
+  info "Summary: DRIFT — a kit-managed file was left untouched; review it by hand."
+  exit "$EXIT_DRIFT"
 fi
 
-exit 0
+info ""
+info "Summary: CURRENT — installation matches the current kit."
+exit "$EXIT_CURRENT"

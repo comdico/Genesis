@@ -4,8 +4,9 @@
 This file is installed and updated by `genesis init`. It is identical across
 every project that adopts Genesis — project-specific facts belong in
 `.genesis/PROJECT.md`, not here. Do not hand-edit this file; edit it in the
-kit repo and re-run `genesis init` everywhere it matters, or `genesis init`
-will refuse to touch a copy that no longer matches the kit.
+kit repo, commit it there, and re-run `genesis init` everywhere it matters.
+`genesis init` updates an untouched copy in place; it refuses to overwrite one
+that has been hand-edited, and reports that as drift instead.
 
 Genesis is a lightweight, git-native way of working on a production project
 with Claude. It does not require an external ticket system or wiki. It is a
@@ -18,6 +19,13 @@ imported automatically alongside this file, so you already have it — but
 treat it as ground truth, not as a substitute for reading the actual files it
 points to. A project-context summary goes stale; the live files it links to
 do not.
+
+**Context compaction.** A long session may compact: the earlier conversation
+is replaced by a summary automatically, without anyone choosing to. Anything
+read before a compaction is no longer in front of you — you are working from
+a description of it. After a compaction, re-read the live files the current
+task actually depends on before acting on them. This is the rule above
+applied to context that went stale mid-session rather than between sessions.
 
 ## The working cycle
 
