@@ -967,6 +967,302 @@ test_wrap_up_skill_stays_end_of_work_scoped() {
     || fail "skill description does not exclude mid-implementation use" "$desc"
 }
 
+# ---------------------------------------------------------------------------
+# Phase 4: the project-local context contract (.genesis/PROJECT.md)
+# ---------------------------------------------------------------------------
+
+test_fresh_init_installs_the_project_map() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+  assert_file_exists "$pm"
+
+  # A fresh copy is exactly the kit's current template — no stamping, no
+  # rewriting, nothing the kit will later claim ownership of.
+  assert_files_identical "$pm" "$kit/install/PROJECT.md.template"
+
+  # Every concern the contract promises has a home. Structural on purpose:
+  # the wording of a heading may improve, the home may not disappear.
+  assert_section "$pm" 'purpose' "purpose"
+  assert_section "$pm" 'scope and boundaries|boundaries' "scope and boundaries"
+  assert_section "$pm" 'architecture' "architecture"
+  assert_section "$pm" 'paths' "important paths"
+  assert_section "$pm" 'commands' "commands"
+  assert_section "$pm" 'verification' "verification"
+  assert_section "$pm" 'constraints' "constraints and conventions"
+  assert_section "$pm" 'external authorit' "external authorities"
+  assert_section "$pm" 'dependenc' "external dependencies and adjacent systems"
+  assert_section "$pm" 'operating rules' "project-local operating rules"
+  assert_section "$pm" 'git' "git and workflow conventions"
+
+  # It has to be obvious what is authoring guidance, that an irrelevant
+  # section should be deleted outright, and that none of it may be left to
+  # harden into project content.
+  assert_text_matches "$pm" 'authoring prompt' "that the prompts are prompts"
+  assert_text_matches "$pm" 'delete the whole section' \
+    "that an inapplicable section should be deleted, not left empty"
+  assert_text_matches "$pm" 'delete these' "that the header guidance is itself temporary"
+
+  # Prompts are greppable, which is what makes an unfilled section findable
+  # in an adopted project.
+  grep -qE '^_' "$pm" || fail "no greppable authoring prompts in the template" "$(cat "$pm")"
+}
+
+test_project_map_carries_no_live_state() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # The removed field, and every field that would reintroduce it under
+  # another name. These are hand-maintained state with nothing keeping them
+  # current; Git, the tracker, and the session carry live state instead.
+  assert_text_not_matches "$pm" 'current workstream' "the removed Current workstream field"
+  local field
+  for field in 'current workstream' 'current status' 'current task' 'current sprint' \
+               'percent complete' 'progress' 'task list' 'todo' 'status update' 'roadmap'; do
+    assert_no_section "$pm" "$field" "a transient '$field' field"
+  done
+
+  # And it says where live state actually belongs, so the absence reads as a
+  # decision rather than an omission someone should helpfully fix.
+  assert_text_matches "$pm" 'git' "that Git carries live state"
+  assert_text_matches "$pm" 'issue tracker|tracker' "that a tracker carries live state"
+  assert_text_matches "$pm" 'map' "that the file is a map"
+}
+
+test_project_map_template_is_universal() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # The template is installed into other people's projects: it must not carry
+  # a path from one machine, or the name of one person's systems. Every
+  # example in it has to be a category, not an instance.
+  assert_text_not_matches "$pm" '(~|/Users|/home)/' "a machine-local absolute path"
+  assert_text_not_matches "$pm" '_knowledge' "a hardcoded _Knowledge path"
+  local name
+  for name in 'grainpress' 'obsidian' 'ghost' 'confluence' 'jira' 'figma' 'bmad'; do
+    assert_text_not_matches "$pm" "$name" "a hardcoded reference to $name"
+  done
+}
+
+test_project_map_separates_authorities_from_dependencies() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # Two different relationships to something outside the repository, and an
+  # agent acts differently on each: read the authority before deciding; do
+  # not assume you may change the dependency.
+  assert_section "$pm" 'external authorit' "external authorities"
+  assert_section "$pm" 'dependenc' "external dependencies"
+  assert_text_matches "$pm" 'authoritative for' "what an authority is authoritative for"
+  assert_text_matches "$pm" 'not owned by this repository|owned elsewhere' \
+    "that an authority is not owned here"
+  assert_text_matches "$pm" 'does not govern|not govern' \
+    "that a dependency is not governed by this project"
+  assert_text_matches "$pm" 'can be both' "that a system can be an authority and a dependency"
+
+  # Pointing, not copying: the whole reason the distinction exists.
+  assert_text_matches "$pm" 'never copy|point to them' \
+    "that external content is pointed at, not copied in"
+}
+
+test_project_map_homes_project_local_rules() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # Project-specific agent/workflow rules need a legitimate home that is not
+  # the project's copy of the working method — and it has to be for durable
+  # rules, not this week's instructions.
+  assert_section "$pm" 'operating rules' "project-local operating rules"
+  assert_text_matches "$pm" 'independent review|review' "review requirements as an example"
+  assert_text_matches "$pm" 'durable' "that only durable rules belong there"
+  assert_text_matches "$pm" 'not the universal genesis method|genesis working method already applies' \
+    "that Genesis-wide behavior does not belong in the project map"
+}
+
+test_project_map_avoids_project_hierarchy_semantics() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # No inheritance model has been designed yet, so the template must not imply
+  # one — and must not let a listed neighbour be read as governing this
+  # project.
+  local word
+  for word in 'parent' 'child' 'inherit' 'sub-project' 'subproject' 'hierarch' 'roll-?up' 'registry'; do
+    assert_text_not_matches "$pm" "$word" "project-hierarchy vocabulary ('$word')"
+  done
+  assert_text_matches "$pm" 'in charge of the other|describe only this project' \
+    "that naming another system implies no governance either way"
+}
+
+test_nested_project_gets_no_inherited_context() {
+  local kit="$TEST_DIR/kit" outer="$TEST_DIR/outer" plain="$TEST_DIR/plain"
+  new_kit "$kit"
+  new_project "$outer"
+  new_project "$plain"
+
+  # An adopted project that physically contains another adopted project. If
+  # any parent discovery, inheritance, or child registration had crept in,
+  # this is where it would show.
+  run_genesis "$kit" "$outer"
+  assert_rc 0
+  printf '# Outer project map\n\n## Purpose\n\nThe containing project.\n' \
+    > "$outer/.genesis/PROJECT.md"
+  commit_all "$outer" "outer: adopt genesis"
+  local outer_before="$TEST_DIR/outer-map-before"
+  cp "$outer/.genesis/PROJECT.md" "$outer_before"
+  local outer_dir_before
+  outer_dir_before=$(cd "$outer" && find .genesis .claude .agents -type f | sort)
+
+  local inner="$outer/inner"
+  new_project "$inner"
+  run_genesis "$kit" "$inner"
+  assert_rc 0
+  run_genesis "$kit" "$plain"
+  assert_rc 0
+
+  # The nested project is installed exactly as a standalone one: same files,
+  # and a project map that is the plain template rather than anything
+  # derived from the project it happens to sit inside.
+  local inner_files plain_files
+  inner_files=$(cd "$inner" && find .genesis .claude .agents -type f | sort)
+  plain_files=$(cd "$plain" && find .genesis .claude .agents -type f | sort)
+  [ "$inner_files" = "$plain_files" ] \
+    || fail "nested project received a different file set than a standalone one" \
+      "$(diff <(printf '%s\n' "$plain_files") <(printf '%s\n' "$inner_files") || true)"
+  assert_files_identical "$inner/.genesis/PROJECT.md" "$plain/.genesis/PROJECT.md"
+  assert_files_identical "$inner/.genesis/PROJECT.md" "$kit/install/PROJECT.md.template"
+  assert_file_lacks "$inner/.genesis/PROJECT.md" "The containing project."
+
+  # And the containing project learns nothing about it: no registration, no
+  # rollup, no new file anywhere in its Genesis surfaces.
+  assert_files_identical "$outer/.genesis/PROJECT.md" "$outer_before"
+  [ "$(cd "$outer" && find .genesis .claude .agents -type f | sort)" = "$outer_dir_before" ] \
+    || fail "installing a nested project changed the containing project's Genesis files"
+}
+
+test_commands_and_verification_are_project_facts() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local pm="$proj/.genesis/PROJECT.md"
+
+  # The commands are whatever this project really has — the failure mode is
+  # an agent running the command a project like this usually has.
+  assert_section "$pm" 'commands' "commands"
+  assert_text_matches "$pm" 'project facts, not genesis defaults|not genesis defaults' \
+    "that commands are project facts rather than Genesis defaults"
+  assert_text_matches "$pm" 'today' "that the commands are the ones that work now"
+
+  # Verification is a separate question from the command list, and may be
+  # deleted when the commands genuinely answer it.
+  assert_section "$pm" 'verification' "verification"
+  assert_text_matches "$pm" 'proves a change works' "what verification means here"
+  assert_text_not_matches "$pm" 'adversarial|honesty gate' \
+    "the wrap-up procedure duplicated into the project map"
+}
+
+test_filled_project_map_survives_template_change() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+
+  # A project map filled in against an *older* template, including a section
+  # the current template no longer ships. Migration is a deliberate human
+  # edit; nothing here may do it for them, or nag by rewriting the file.
+  cat > "$proj/.genesis/PROJECT.md" <<'MAP'
+# Project context — legacy shape
+
+## Purpose
+
+An existing project, written against the previous template.
+
+## Current workstream
+
+Something transient that the current template no longer has a home for.
+
+## Verification commands
+
+- `make check`
+MAP
+  local snapshot="$TEST_DIR/project-map-before"
+  cp "$proj/.genesis/PROJECT.md" "$snapshot"
+
+  # The kit's template moves on underneath it.
+  printf '\n## Added in kit v2\n\n_A brand new section._\n' >> "$kit/install/PROJECT.md.template"
+  commit_all "$kit" "kit: redesign the project map template"
+
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_plan ".genesis/PROJECT.md" CURRENT
+  assert_out_contains "project-owned"
+
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+
+  # Byte for byte, not merely "still has my content".
+  assert_files_identical "$proj/.genesis/PROJECT.md" "$snapshot"
+  assert_file_lacks "$proj/.genesis/PROJECT.md" "Added in kit v2"
+  assert_file_contains "$proj/.genesis/PROJECT.md" "Current workstream"
+}
+
+test_core_states_the_project_map_contract() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  local core="$proj/.genesis/GENESIS.md"
+
+  # Core has to say what kind of thing the project map is, so an agent knows
+  # how much weight to put on it: a map, possibly incomplete or stale, whose
+  # pointers outrank its summaries.
+  assert_file_contains "$core" ".genesis/PROJECT.md"
+  assert_text_matches "$core" 'maps|map' "that the project map is a map"
+  assert_text_matches "$core" 'incomplete or out of date|incomplete or stale' \
+    "that the project map may be incomplete or stale"
+  assert_text_matches "$core" 'live source wins|live file it points to' \
+    "that the live source outranks the summary"
+  assert_text_matches "$core" 'follow its pointers|pointers' \
+    "that an agent should follow the map's pointers"
+
+  # But core must not become a second copy of the template.
+  local heading
+  for heading in 'external authorit' 'external dependenc' 'operating rules' \
+                 'important paths' 'scope and boundaries'; do
+    assert_no_section "$core" "$heading" "a project map section duplicated into core"
+    assert_text_not_matches "$core" "$heading" "project map template text duplicated into core"
+  done
+}
+
 ALL_TESTS=(
   test_fresh_install_planning
   test_current_installation_is_noop
@@ -1013,6 +1309,18 @@ ALL_TESTS=(
   test_core_does_not_duplicate_wrap_up_procedure
   test_core_has_no_design_history_or_machine_local_paths
   test_wrap_up_skill_stays_end_of_work_scoped
+
+  # Phase 4: the project-local context contract
+  test_fresh_init_installs_the_project_map
+  test_project_map_carries_no_live_state
+  test_project_map_template_is_universal
+  test_project_map_separates_authorities_from_dependencies
+  test_project_map_homes_project_local_rules
+  test_project_map_avoids_project_hierarchy_semantics
+  test_nested_project_gets_no_inherited_context
+  test_commands_and_verification_are_project_facts
+  test_filled_project_map_survives_template_change
+  test_core_states_the_project_map_contract
 )
 
 # ---------------------------------------------------------------------------

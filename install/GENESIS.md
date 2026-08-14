@@ -17,6 +17,12 @@ task in front of you. `PROJECT.md`, any session summary, and this file are
 maps: they tell you where the truth is, and are not a substitute for reading
 it. A summary goes stale; the live file it points to does not.
 
+`PROJECT.md` is written and kept by the project itself, so it can be
+incomplete or out of date. Follow its pointers rather than treating it as the
+answer: where it disagrees with the live source it names, the live source
+wins, and a gap in it is not evidence that a command, a constraint, or an
+authority does not exist — check before concluding that.
+
 **Context compaction.** Working context can be compressed or dropped
 mid-session — automatically, without anyone choosing to — leaving you holding
 a description of what you read rather than what you read. When that happens,
@@ -47,8 +53,9 @@ separate system. They require doing the step, not filing its paperwork.
 4. **Implement the smallest coherent change** that produces the stated
    result. Leave unrelated work alone: do not fold in unrelated refactors or
    cleanups, and note them separately if they seem worth doing.
-5. **Run the project's real verification** — the verification commands in
-   `.genesis/PROJECT.md`, not a stand-in you invented, not "should work."
+5. **Run the project's real verification** — the commands and checks
+   `.genesis/PROJECT.md` defines as this project's, not a stand-in you
+   invented, not "should work."
 6. **Report what is proven, inferred, or still unverified.** Say plainly
    which claims you actually watched happen (a command's real output, a
    rendered page you looked at), which are reasoned from the code, and which

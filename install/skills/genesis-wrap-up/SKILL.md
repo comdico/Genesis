@@ -19,9 +19,10 @@ not just examples.
 
 ## Steps
 
-1. **Run the real project verification** from `.genesis/PROJECT.md`'s
-   verification commands, if you haven't already for the final state of the
-   change. Do not report a result you did not actually observe.
+1. **Run the real project verification** — the commands and checks
+   `.genesis/PROJECT.md` defines as this project's — if you haven't already
+   for the final state of the change. Do not report a result you did not
+   actually observe.
 2. **Do the adversarial check.** What's the most likely way this breaks in
    actual live use that the verification command wouldn't catch? Check it
    specifically, not generically.

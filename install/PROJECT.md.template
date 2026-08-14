@@ -1,42 +1,94 @@
 # Project context
 
-<!--
-This file is created once by `genesis init` and never overwritten by it
-afterward — it is yours to write and keep current. Fill in every section
-below with real, current information; delete this comment once you have.
-Keep it concise: this is a map to the live files, not a replacement for
-reading them. See .genesis/GENESIS.md for how it's used.
--->
+_This file is created once by `genesis init` and never overwritten by it. It
+belongs to the project, not to the kit: nothing else will edit it, so whatever
+is written here is what a future session gets._
+
+_It is a **map**, not a second project database. It holds durable facts,
+boundaries, and pointers to the live sources that carry the detail. Anything
+that changes week to week — what is being worked on now, what is left to do,
+how far along it is — belongs in Git, in an issue tracker, or in the working
+session, not here._
+
+_Every italic paragraph below is an authoring prompt. Replace it with real
+project content, or delete the whole section if it does not apply — a section
+left with its prompt still in it is worse than no section at all. Delete these
+three paragraphs once the file is filled in._
 
 ## Purpose
 
-<!-- One or two sentences: what this project is and why it exists. -->
+_What this project is and what it exists to produce. One or two sentences._
 
-## Current workstream
+## Scope and boundaries
 
-<!-- What is actually being worked on right now, in one or two sentences. -->
+_What falls inside this project's responsibility, and — just as important —
+what does not. Name any adjacent system that concerns the same product or
+subject but is not this project's to change, so that working on one never
+means quietly editing the other. Describe only this project: naming another
+repository or system here does not put either one in charge of the other._
 
-## Key directories
+## Architecture
 
-<!-- The handful of paths someone would actually need to know to work here. -->
+_The handful of structural components and the boundaries between them, and
+how they relate. Enough to orient someone who has never worked here — not a
+full architecture document. Point to the deeper source (a design document, an
+ADR directory, the code itself) rather than reproducing it._
 
-## Canonical external sources
+## Important paths
 
-<!-- Anything authoritative that lives outside this repository — another
-repo, a vault, a docs site — and, if relevant, when it must actually be read
-rather than summarized from memory. -->
+_Only the paths someone needs in order to find their way: where the real work
+happens, where generated output lands, where configuration lives. Not a
+directory listing — the filesystem already has one._
 
-## Verification commands
+## Commands
 
-<!-- The real, current commands that prove a change works: build, test,
-lint, preview. Not aspirational ones — what actually runs today. -->
+_The real commands this project uses today: start or develop, build, test,
+lint or typecheck, and any other routine check. These are project facts, not
+Genesis defaults — if a project like this usually has a command and this one
+does not, say that plainly instead of listing the expected one._
 
-## Constraints
+## Verification
 
-<!-- Anything a change here must not violate: architectural boundaries,
-approval requirements, things that must never happen automatically. -->
+_What actually proves a change works here, where that is more than "the
+commands above passed": the thing that has to be looked at, the state that has
+to be checked, the failure the test suite does not cover. Delete this section
+if the commands genuinely are the whole story._
 
-## Branch and workflow notes
+## Constraints and conventions
 
-<!-- Current branch conventions, if any, and anything else session-relevant
-that doesn't fit above. -->
+_Stable rules a change here must not violate: framework conventions,
+generated files that must never be hand-edited, supported browsers or
+runtimes, deployment restrictions, code ownership boundaries, anything that
+must never happen automatically. Project-specific only — the Genesis working
+method already applies everywhere and does not need restating._
+
+## External authorities
+
+_Sources that are authoritative for part of this project but are not owned by
+this repository: a design file, an editorial or content workspace, a written
+specification, an external API's documentation. Name the source, say what it
+is authoritative for, and say when it has to be read rather than recalled.
+Point to them — never copy their contents into this repository._
+
+## External dependencies and adjacent systems
+
+_Systems this project depends on, deploys to, or exchanges data with but does
+not govern: a hosting platform, an external service, another repository, a
+system that produces content this project renders. Say what the dependency
+actually is. A system can be both: list it in both places and name the role it
+plays in each._
+
+## Project-local operating rules
+
+_Durable rules about how work is done in **this** project specifically: when a
+change needs independent review, which sources must be read rather than
+summarized, local permission boundaries, project-specific implementation or
+review conventions. Durable rules only — not this week's instructions, and not
+the universal Genesis method._
+
+## Git and workflow conventions
+
+_Branch, commit, and worktree conventions that genuinely differ from ordinary
+practice: a commit message convention, a protected branch, a required worktree
+layout. Not the current branch and not the state of the working tree — Git
+already answers those._

@@ -188,6 +188,39 @@ assert_file_not_matches() {
   fi
 }
 
+# assert_text_matches <file> <extended regex> [what] — like
+# assert_file_matches, but matched against the file with all whitespace
+# collapsed to single spaces. A statement in wrapped prose is still the same
+# statement when the wrap happens to fall in the middle of it, so where the
+# requirement is "the file says this", the line breaks must not decide it.
+assert_text_matches() {
+  collapse_ws "$1" | grep -qEi -- "$2" \
+    || fail "file $1 does not state: ${3:-$2}" "$(cat "$1" 2>/dev/null)"
+}
+
+assert_text_not_matches() {
+  if collapse_ws "$1" | grep -qEi -- "$2"; then
+    fail "file $1 unexpectedly states: ${3:-$2}" "$(cat "$1" 2>/dev/null)"
+  fi
+}
+
+collapse_ws() { tr '\n' ' ' < "$1" | tr -s '[:space:]' ' '; }
+
+# assert_section <file> <extended regex> [what] — the file has a Markdown
+# heading matching the regex. Structural rather than textual: a heading's
+# wording may improve, but the home it provides may not disappear.
+assert_section() {
+  grep -qEi -- "^#{1,6} .*$2" "$1" 2>/dev/null \
+    || fail "file $1 has no section for: ${3:-$2}" "$(grep -E '^#{1,6} ' "$1" 2>/dev/null || true)"
+}
+
+assert_no_section() {
+  if grep -qEi -- "^#{1,6} .*$2" "$1" 2>/dev/null; then
+    fail "file $1 unexpectedly has a section for: ${3:-$2}" \
+      "$(grep -nEi -- "^#{1,6} .*$2" "$1")"
+  fi
+}
+
 digest() { shasum "$1" | awk '{print $1}'; }
 
 # assert_prefix_bytes <file> <snapshot> — file begins with exactly the bytes

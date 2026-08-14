@@ -77,7 +77,130 @@ exists to route an agent to them.
 | File | Managed by | Behavior |
 |---|---|---|
 | `.genesis/GENESIS.md` | kit | The working method itself: the invariants that hold on every task, and the ordinary working cycle. Identical across every project that adopts Genesis, and written for no particular agent. Updated in place when the project's copy is untouched; left alone when it isn't. |
-| `.genesis/PROJECT.md` | **project** | Created once, as a skeleton, then never touched again by `genesis init`. This is where the project's own facts go: purpose, key directories, canonical external sources, real verification commands, constraints. Fill it in after the first `genesis init`; keep it current by hand. |
+| `.genesis/PROJECT.md` | **project** | Created once, from a template, then never touched again by `genesis init`. The project's own map of itself: purpose, scope and boundaries, architecture, real commands, constraints, the outside authorities and dependencies it answers to, and the rules that apply only here. Fill it in after the first `genesis init`; keep it current by hand. See [The project map](#the-project-map-genesisprojectmd). |
+
+### The project map (`.genesis/PROJECT.md`)
+
+`.genesis/PROJECT.md` is **the project's map of itself**: what it is, where
+its boundaries run, which commands actually work, what it depends on, and
+which outside sources are authoritative for parts of it. An agent reads it to
+orient itself, then follows its pointers to the live sources that carry the
+detail. It is a map, not a second project database — it should be short enough
+that keeping it true is easy.
+
+**It is not a project tracker.** Genesis does not track work, and nothing in
+the kit reads, aggregates, or reports on this file. There is deliberately no
+current-workstream, current-status, sprint, task-list, or percent-complete
+field: that is live state, and live state belongs in Git, in an issue tracker,
+or in the working session — each of which stays current by itself, which a
+hand-maintained line in a Markdown file does not. A stale status line in a
+file an agent is told to trust is worse than no status line at all.
+
+| Section | Holds |
+|---|---|
+| Purpose | What the project is and what it exists to produce. |
+| Scope and boundaries | What is this project's responsibility and what explicitly is not — including adjacent systems that concern the same product but are not this project's to change. |
+| Architecture | The structural components and the boundaries between them, pointing at deeper architecture sources instead of reproducing them. |
+| Important paths | Only what someone needs to get oriented — not a directory listing. |
+| Commands | The real start, build, test, and lint commands this project has today. |
+| Verification | What actually proves a change works, where that is more than "the commands passed". |
+| Constraints and conventions | Stable project-specific rules a change must not violate. |
+| External authorities | Sources authoritative for part of the project but owned elsewhere. |
+| External dependencies and adjacent systems | Systems the project depends on or interacts with but does not govern. |
+| Project-local operating rules | Durable rules about how work is done *in this project*. |
+| Git and workflow conventions | Repository conventions that genuinely differ from ordinary practice. |
+
+Sections that do not apply should be **deleted**, not left with their prompt
+text in place. Every authoring prompt in a fresh copy is an italic paragraph
+on its own line, so `grep -n '^_' .genesis/PROJECT.md` lists whatever is still
+unfilled.
+
+#### Authorities versus dependencies
+
+Both name something outside the repository, but they answer different
+questions, and an agent acts differently on each:
+
+- An **authority** decides something. Its content or its decisions govern part
+  of this project, and the project points at it rather than copying it — a
+  design file that defines the components, a content workspace that holds the
+  canonical copy, a written specification, an external API's documentation.
+  The instruction it implies is *go and read it before deciding*.
+- A **dependency** is something the project relies on, deploys to, or
+  exchanges data with but does not govern — a hosting platform, an external
+  service, another repository. The instruction it implies is *do not assume
+  you may change it, and check what it expects of you*.
+
+A system can be both, in different roles; the point is to name the role, not
+to sort systems into one bucket. The distinction matters most where a shared
+name or a shared directory suggests ownership that does not exist. Grainpress
+is the concrete case: the editorial workspace holding the canonical
+manuscripts is an *authority* for `grainpress-theme`, and Ghost is a
+*dependency* it renders and publishes to. Neither is a parent of the theme
+repository, and neither is Genesis-managed. Recording each by its role is what
+keeps a session working on the theme from wandering into the content, or the
+other way round.
+
+#### Project-local rules versus Genesis-wide rules
+
+`.genesis/GENESIS.md` carries what holds in *every* Genesis project. The
+project map's **Project-local operating rules** carries what holds only here:
+a change that requires independent review, sources that must be read rather
+than summarized, a local permission boundary, a project-specific review
+convention. Keeping local rules out of `GENESIS.md` is also mechanical, not
+just tidy — editing the project's copy of the working method makes it `LOCAL`,
+and a `LOCAL` file stops receiving kit improvements. The reverse holds too:
+restating the Genesis method inside `PROJECT.md` only creates a second copy to
+keep in sync, and it is already loaded.
+
+#### Why Genesis never overwrites it
+
+`genesis init` writes `.genesis/PROJECT.md` exactly once — when it is not
+there — and never touches it again: no update, no merge, no re-stamp, however
+far the kit's template moves afterwards. Kit-managed files can be updated in
+place because Genesis can prove what the project started from, using the
+provenance header described below. `PROJECT.md` deliberately carries no such
+header, because it is not a copy of anything the kit owns. It is original
+project knowledge that only the project can write, and the only safe thing to
+do with original content whose history you cannot reconstruct is leave it
+alone.
+
+#### Reviewing PROJECT.md when the template improves
+
+An improved template reaches new projects only. Existing projects keep exactly
+what they have, by design — migrating is a deliberate human edit, worth doing
+when a project's map has been improvising a home for something the template
+now names. There is no migration command and there should not be one:
+rewriting a file whose content only the project can author is precisely what
+Genesis refuses to do everywhere else.
+
+To migrate, read `install/PROJECT.md.template` alongside the project's copy
+and work through it:
+
+1. **Delete live state.** Current workstream, current status, sprint, task
+   list, percent complete. Read each one before deleting it: anything durable
+   in there is usually a scope boundary in disguise ("X is a separate, later
+   workstream — do not build it as a side effect of unrelated work"), and that
+   belongs under Scope and boundaries. The rest is Git's job.
+2. **Split the external sources list** into External authorities and External
+   dependencies and adjacent systems, naming the role each plays. A system
+   that plays both roles goes in both places.
+3. **Give boundaries a real home.** Any hand-built section explaining what
+   this project is *not* responsible for moves to Scope and boundaries.
+4. **Separate Commands from Verification.** The commands go in the list; what
+   proves a change actually works, where that is more than the commands
+   passing, goes in Verification.
+5. **Move operating rules out of Constraints** into Project-local operating
+   rules — review requirements, reading requirements, permission boundaries.
+   Constraints keeps the things a change must not violate.
+6. **Prune the paths list** to what genuinely orients someone, and delete any
+   reproduction of the directory tree.
+7. **Drop what Git already answers** — the current branch, the state of the
+   working tree — and keep the durable conventions, like a commit message
+   convention.
+8. **Add Architecture** if the project has structural boundaries worth naming,
+   pointing at the deeper sources rather than restating them.
+9. Commit it as an ordinary project change. `genesis init` neither helps nor
+   interferes; the file is the project's throughout.
 
 ### Agent entry points
 
@@ -417,3 +540,15 @@ than drifted and upgraded without disturbing its Claude side, a kit update
 applying to both pristine copies, customization of one copy preserved without
 affecting the other, a conflict in one copy still stopping every write, and a
 guard that the canonical skill text names neither agent.
+
+**The project map.** A fresh init receiving the current template with a home
+for each concern it promises — purpose, scope and boundaries, architecture,
+paths, commands, verification, constraints, authorities, dependencies,
+project-local rules, Git conventions — and guards that the template carries no
+manually maintained live-state field, no hardcoded path from any one person's
+machine or projects, and no project-hierarchy machinery. Plus the ownership
+guarantee from the other side: a filled-in project map written against an
+older template stays byte-for-byte identical across repeated `genesis init`
+runs, including after the kit's template changes. Assertions here are
+structural — a heading's wording may improve, the home it provides may not
+disappear.
