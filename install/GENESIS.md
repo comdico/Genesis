@@ -9,8 +9,13 @@ kit repo, commit it there, and re-run `genesis init` everywhere it matters.
 that has been hand-edited, and reports that as drift instead.
 
 Genesis is a lightweight, git-native way of working on a production project
-with Claude. It does not require an external ticket system or wiki. It is a
-separate method from BMAD — do not mix the two in one project.
+with a coding agent. It does not require an external ticket system or wiki. It
+is a separate method from BMAD — do not mix the two in one project.
+
+This file and `.genesis/PROJECT.md` are the canonical, tool-neutral guidance
+for this project. Whichever agent you are, the method below is the same one:
+the agent-specific entry point that pointed you here (`CLAUDE.md`,
+`AGENTS.md`) exists only to carry you to these two files.
 
 ## The rule
 
@@ -69,8 +74,9 @@ separate system. They require doing the step, not filling out its paperwork.
 
 ## Wrapping up a session
 
-The `genesis-wrap-up` skill (installed under `.claude/skills/`) runs this
-sequence when a session is ending. If you notice a session is winding down —
+The `genesis-wrap-up` skill runs this sequence when a session is ending. It is
+one skill, installed into whichever skill directories the agents working here
+read. If you notice a session is winding down —
 the user says they're done, signs off, or the natural unit of work is
 finished — run it, or apply steps 5–8 above yourself if the skill doesn't
 trigger. A session that stops mid-implementation without saying so plainly is

@@ -41,6 +41,53 @@ downgrade_stamp_to_short_sha() {
   grep -qF "commit $short," "$file" || fail "could not downgrade stamp in $file"
 }
 
+# Insert a line inside a file's Genesis managed block, as a hand-edit would.
+hand_edit_block() {
+  local file="$1" text="$2" tmp
+  tmp="$file.edit-tmp"
+  awk -v t="$text" '
+    /^<!-- Genesis: managed block end -->$/ { print t }
+    { print }
+  ' "$file" > "$tmp"
+  mv "$tmp" "$file"
+  grep -qF -- "$text" "$file" || fail "could not hand-edit the block in $file"
+}
+
+# Change one of the kit's block sources and commit it, producing a second
+# distinct historical version of that block.
+edit_kit_block() {
+  local kit="$1" name="$2" text="$3" src tmp
+  src="$kit/install/$name"
+  [ -f "$src" ] || fail "no such kit block source: $src"
+  tmp="$src.edit-tmp"
+  awk -v t="$text" '
+    /^<!-- Genesis: managed block end -->$/ { print t }
+    { print }
+  ' "$src" > "$tmp"
+  mv "$tmp" "$src"
+  commit_all "$kit" "kit: change $name"
+}
+
+# Everything in a file *except* its Genesis managed block — the part of an
+# entry point the project owns and Genesis must never disturb.
+outside_block() {
+  awk '
+    index($0, "<!-- Genesis: managed block start") == 1 { inb = 1; next }
+    $0 == "<!-- Genesis: managed block end -->" { inb = 0; next }
+    !inb { print }
+  ' "$1"
+}
+
+outside_block_digest() { outside_block "$1" | shasum | awk '{print $1}'; }
+
+# Strip a managed file's provenance line, so two copies stamped at different
+# times can be compared on the content that actually matters.
+without_stamp() { grep -v '^<!-- Genesis kit source:' "$1"; }
+
+# ---------------------------------------------------------------------------
+# fixtures (continued)
+# ---------------------------------------------------------------------------
+
 # A fixture kit repo: a real copy of this kit's install/ sources plus an
 # unrelated README, committed as one revision.
 new_kit() {
@@ -127,6 +174,43 @@ assert_file_lacks() {
 }
 
 digest() { shasum "$1" | awk '{print $1}'; }
+
+# assert_prefix_bytes <file> <snapshot> — file begins with exactly the bytes
+# of snapshot. Used where Genesis appends to a project-owned file: everything
+# that was already there must survive verbatim, ahead of whatever was added.
+assert_prefix_bytes() {
+  local file="$1" snapshot="$2" n tmp rc
+  n=$(wc -c < "$snapshot" | tr -d ' ')
+  tmp="$file.prefix-tmp"
+  head -c "$n" "$file" > "$tmp"
+  cmp -s "$tmp" "$snapshot"
+  rc=$?
+  rm -f "$tmp"
+  [ "$rc" -eq 0 ] || fail "file does not begin with the original bytes: $file" "$(cat "$file")"
+}
+
+assert_files_identical() {
+  cmp -s "$1" "$2" || fail "files differ but should be identical: $1 vs $2" \
+    "$(diff "$1" "$2" 2>&1 || true)"
+}
+
+# The two deployed copies of one canonical skill must differ in nothing but
+# (possibly) their install date — same content, same source commit.
+assert_same_canonical_skill() {
+  local a="$1" b="$2"
+  diff <(without_stamp "$a") <(without_stamp "$b") >/dev/null \
+    || fail "deployed skill copies are not the same canonical skill: $a vs $b" \
+      "$(diff <(without_stamp "$a") <(without_stamp "$b") || true)"
+}
+
+# assert_block_count <file> <n> — the file has exactly n Genesis blocks.
+assert_block_count() {
+  local file="$1" want="$2" starts ends
+  starts=$(grep -cF -- "<!-- Genesis: managed block start" "$file" || true)
+  ends=$(grep -cF -- "<!-- Genesis: managed block end -->" "$file" || true)
+  [ "$starts" = "$want" ] || fail "expected $want block start markers in $file, got $starts" "$(cat "$file")"
+  [ "$ends" = "$want" ] || fail "expected $want block end markers in $file, got $ends" "$(cat "$file")"
+}
 
 assert_unchanged() {
   local path="$1" before="$2"

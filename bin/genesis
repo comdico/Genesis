@@ -15,7 +15,20 @@ set -euo pipefail
 
 KIT_HOME="${GENESIS_KIT_HOME:-$HOME/Documents/_Projects/Genesis/genesis-kit}"
 
+# Both agent entry points use the same marker pair — they are one managed
+# block in two files, not two block formats. The start marker is matched by
+# prefix so that changing its parenthetical never orphans an installed block.
 MARKER_START="<!-- Genesis: managed block start"
+MARKER_END="<!-- Genesis: managed block end -->"
+
+# Canonical skills shipped by the kit. Each is authored once under
+# install/skills/<name>/ and projected into every agent's skill root below;
+# the deployed copies are never separately maintained sources.
+GENESIS_SKILLS=(genesis-wrap-up)
+
+# Project-native skill roots, one per supported agent. Verified against
+# codex-cli 0.145.0, which discovers .agents/skills but not .claude/skills.
+SKILL_ROOTS=(".claude/skills" ".agents/skills")
 
 # Exit codes. See usage() for the contract these promise to callers.
 EXIT_CURRENT=0
@@ -43,17 +56,27 @@ Install or update the project-local Genesis working method in a Git project.
   genesis init --check      Report installed state without writing anything
   genesis init --help       Show this message
 
+Managed surfaces:
+  Agent entry points   CLAUDE.md and AGENTS.md. Genesis owns only its marked
+                       block in each; the rest of the file is the project's.
+                       Both blocks are thin and point at the two files below.
+  Genesis method       .genesis/GENESIS.md, kit-owned and tool-neutral, and
+                       .genesis/PROJECT.md, project-owned after creation.
+  Skills               One canonical skill per name in the kit, deployed to
+                       every supported agent's skill root.
+
 Per-file states:
-  MISSING    Not installed here yet (file absent, or CLAUDE.md's managed
-             block absent). `genesis init` will install it.
+  MISSING    Not installed here yet (file absent, or the Genesis block is
+             absent from an existing file). `genesis init` will install it.
   CURRENT    Installed copy already matches the current kit. No-op.
   UPDATE     Installed copy still matches the kit revision it was installed
              from, and the kit has moved on since. Safe to update in place.
   LOCAL      Installed copy was hand-edited; the kit has not changed since
              it was installed. Left untouched.
   CONFLICT   Both the installed copy and the kit changed since installation,
-             or the installed copy's provenance cannot be reconstructed.
-             Left untouched — never overwritten, never guessed.
+             the installed copy's provenance cannot be reconstructed, or a
+             file's Genesis markers are duplicated, unpaired, or out of
+             order. Left untouched — never overwritten, never guessed.
   BLOCKED    The kit's own managed source is uncommitted or unversioned, so
              no honest provenance can be recorded. Nothing is written.
 
@@ -68,6 +91,16 @@ Provenance:
   Abbreviated SHAs written by earlier versions are still accepted, provided
   they still resolve to exactly one commit in the kit repository; an
   ambiguous or unknown one is a CONFLICT, never a guess.
+
+  A managed block carries no stamp — it has to stay thin, and a per-commit
+  stamp would rewrite every project's entry point on every kit commit.
+  Instead the block's own bytes are compared against every version that
+  block source has ever had in the kit's history: matching HEAD's version is
+  CURRENT, matching an older one is a pristine older block (UPDATE), and
+  matching none means it was hand-edited. A hand-edited block is LOCAL only
+  when the kit's block has never changed — which is what makes "the kit has
+  not changed since install" provable without a stamp. Otherwise the install
+  point is unknowable and it is a CONFLICT, never a guess.
 
 Exit codes (highest-precedence state wins, in this order):
   6  BLOCKED  — kit source unusable; commit the kit before installing
@@ -219,6 +252,110 @@ original_source() {
 }
 
 # ---------------------------------------------------------------------------
+# managed blocks
+#
+# A block lives inside a file the project otherwise owns, so it cannot carry a
+# provenance stamp of its own without rewriting every project's entry point on
+# every kit commit. Git already stores every version the block source has ever
+# had, so that history *is* the provenance: a block's content hash either
+# matches one of those versions (pristine, of a known vintage) or it does not
+# (hand-edited). See usage() for how that maps onto the five states.
+# ---------------------------------------------------------------------------
+
+# Locate the Genesis block in file $1. Prints one of:
+#   "absent"            no markers at all
+#   "malformed"         duplicated, unpaired, or out-of-order markers
+#   "ok <start> <end>"  1-indexed inclusive line range of the block
+locate_block() {
+  awk -v s="$MARKER_START" -v e="$MARKER_END" '
+    index($0, s) == 1 { starts++; if (starts == 1) sl = NR; next }
+    $0 == e           { ends++;   if (ends == 1)   el = NR }
+    END {
+      if (starts == 0 && ends == 0) { print "absent"; exit }
+      if (starts != 1 || ends != 1 || el < sl) { print "malformed"; exit }
+      printf "ok %d %d\n", sl, el
+    }' "$1"
+}
+
+# Every distinct blob a kit source path has ever had on the current history,
+# HEAD's included. This is the set of contents a pristine installed block
+# could legitimately have.
+kit_blob_history() {
+  local rel="$1" c
+  {
+    git -C "$KIT_GIT_ROOT" rev-parse "HEAD:$rel"
+    git -C "$KIT_GIT_ROOT" log --format=%H HEAD -- "$rel" 2>/dev/null | while read -r c; do
+      git -C "$KIT_GIT_ROOT" rev-parse "$c:$rel" 2>/dev/null || true
+    done
+  } | sort -u
+}
+
+plan_block() {
+  local dest="$1" src="$2"
+  local sstate rel loc sl el blockfile blob head_blob hist distinct
+
+  sstate=$(source_state "$src")
+  case "$sstate" in
+    dirty)
+      printf 'BLOCKED|kit block source has uncommitted changes — commit it so the block lifecycle can be judged\n'
+      return 0
+      ;;
+    unversioned)
+      printf 'BLOCKED|kit block source is not committed in a Git kit — the block lifecycle cannot be judged\n'
+      return 0
+      ;;
+  esac
+  rel=$(kit_rel_path "$src")
+
+  if [ ! -f "$dest" ]; then
+    printf 'MISSING|not installed — will create it with the Genesis block\n'
+    return 0
+  fi
+
+  loc=$(locate_block "$dest")
+  case "$loc" in
+    absent)
+      printf 'MISSING|Genesis block absent — will append; existing content preserved\n'
+      return 0
+      ;;
+    malformed)
+      printf 'CONFLICT|Genesis markers are duplicated, unpaired, or out of order — left untouched\n'
+      return 0
+      ;;
+  esac
+
+  sl=$(printf '%s' "$loc" | awk '{print $2}')
+  el=$(printf '%s' "$loc" | awk '{print $3}')
+  blockfile=$(tmpfile)
+  sed -n "${sl},${el}p" "$dest" > "$blockfile"
+  blob=$(git -C "$KIT_GIT_ROOT" hash-object -- "$blockfile")
+  head_blob=$(git -C "$KIT_GIT_ROOT" rev-parse "HEAD:$rel")
+
+  if [ "$blob" = "$head_blob" ]; then
+    printf 'CURRENT|Genesis block matches the current kit\n'
+    return 0
+  fi
+
+  hist=$(kit_blob_history "$rel")
+  if printf '%s\n' "$hist" | grep -qxF -- "$blob"; then
+    printf 'UPDATE|Genesis block is an unmodified older version; the kit has changed since — safe to update\n'
+    return 0
+  fi
+
+  # The block was hand-edited. Whether that is LOCAL or CONFLICT turns on
+  # whether the kit could also have moved: if the kit's block has only ever
+  # had one version, then every possible install point is the current one, so
+  # the kit demonstrably has not changed since. Otherwise the install point is
+  # unknowable, and unknowable provenance is a CONFLICT, never a guess.
+  distinct=$(printf '%s\n' "$hist" | grep -c . || true)
+  if [ "$distinct" -eq 1 ]; then
+    printf 'LOCAL|Genesis block was hand-edited; the kit block has not changed since — left untouched\n'
+  else
+    printf 'CONFLICT|Genesis block was hand-edited and the kit block has changed too — left untouched\n'
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # argument parsing
 # ---------------------------------------------------------------------------
 
@@ -308,19 +445,12 @@ info ""
 # ---------------------------------------------------------------------------
 
 CLAUDE_MD="$TARGET_ROOT/CLAUDE.md"
+AGENTS_MD="$TARGET_ROOT/AGENTS.md"
 GENESIS_MD="$TARGET_ROOT/.genesis/GENESIS.md"
 PROJECT_MD="$TARGET_ROOT/.genesis/PROJECT.md"
-SKILL_MD="$TARGET_ROOT/.claude/skills/genesis-wrap-up/SKILL.md"
 
-plan_claude_md() {
-  if [ ! -f "$CLAUDE_MD" ]; then
-    printf 'MISSING|not installed — will create with the managed block\n'
-  elif grep -qF "$MARKER_START" "$CLAUDE_MD" 2>/dev/null; then
-    printf 'CURRENT|managed block already present\n'
-  else
-    printf 'MISSING|managed block absent — will append; existing content preserved\n'
-  fi
-}
+CLAUDE_BLOCK_SRC="$INSTALL_SRC/CLAUDE.md.block"
+AGENTS_BLOCK_SRC="$INSTALL_SRC/AGENTS.md.block"
 
 plan_project_md() {
   if [ ! -f "$PROJECT_MD" ]; then
@@ -379,22 +509,41 @@ plan_managed_file() {
   fi
 }
 
+PLAN_GROUPS=()
 PLAN_LABELS=()
 PLAN_STATES=()
 PLAN_DETAILS=()
 
 add_plan() {
-  local label="$1" result="$2"
+  local group="$1" label="$2" result="$3"
+  PLAN_GROUPS+=("$group")
   PLAN_LABELS+=("$label")
   PLAN_STATES+=("${result%%|*}")
   PLAN_DETAILS+=("${result#*|}")
 }
 
-add_plan "CLAUDE.md" "$(plan_claude_md)"
-add_plan ".genesis/GENESIS.md" "$(plan_managed_file "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md")"
-add_plan ".genesis/PROJECT.md" "$(plan_project_md)"
-add_plan ".claude/skills/genesis-wrap-up/SKILL.md" \
-  "$(plan_managed_file "$SKILL_MD" "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md")"
+# Agent entry points: one thin managed block each, into two files the project
+# otherwise owns. Both point at the same two canonical files below.
+add_plan "Agent entry points" "CLAUDE.md" "$(plan_block "$CLAUDE_MD" "$CLAUDE_BLOCK_SRC")"
+add_plan "Agent entry points" "AGENTS.md" "$(plan_block "$AGENTS_MD" "$AGENTS_BLOCK_SRC")"
+
+add_plan "Genesis method" ".genesis/GENESIS.md" \
+  "$(plan_managed_file "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md")"
+add_plan "Genesis method" ".genesis/PROJECT.md" "$(plan_project_md)"
+
+# One canonical skill source per name, projected into each agent's skill root.
+# Each projection is an ordinary managed file, so it inherits the whole
+# provenance lifecycle rather than getting a parallel one of its own.
+skill_src() { printf '%s\n' "$INSTALL_SRC/skills/$1/SKILL.md"; }
+skill_dest() { printf '%s\n' "$2/$1/SKILL.md"; }
+
+for skill in "${GENESIS_SKILLS[@]}"; do
+  for root in "${SKILL_ROOTS[@]}"; do
+    label=$(skill_dest "$skill" "$root")
+    add_plan "Skills" "$label" \
+      "$(plan_managed_file "$TARGET_ROOT/$label" "$(skill_src "$skill")")"
+  done
+done
 
 state_of() {
   local want="$1" i
@@ -418,8 +567,13 @@ has_state() {
 }
 
 info "Plan:"
+LAST_GROUP=""
 for i in "${!PLAN_LABELS[@]}"; do
-  printf '  %-40s -> %s (%s)\n' "${PLAN_LABELS[$i]}" "${PLAN_STATES[$i]}" "${PLAN_DETAILS[$i]}"
+  if [ "${PLAN_GROUPS[$i]}" != "$LAST_GROUP" ]; then
+    LAST_GROUP="${PLAN_GROUPS[$i]}"
+    printf '  %s\n' "$LAST_GROUP"
+  fi
+  printf '    %-38s -> %s (%s)\n' "${PLAN_LABELS[$i]}" "${PLAN_STATES[$i]}" "${PLAN_DETAILS[$i]}"
 done
 info ""
 
@@ -477,24 +631,52 @@ fi
 
 TODAY=$(date +%Y-%m-%d)
 
-case "$(state_of "CLAUDE.md")" in
-  MISSING)
-    if [ ! -f "$CLAUDE_MD" ]; then
-      atomic_write "$CLAUDE_MD" < "$INSTALL_SRC/CLAUDE.md.block"
-      info "wrote $CLAUDE_MD"
-    else
+apply_block() {
+  local label="$1" dest="$2" src="$3" state loc sl el tmp
+  state=$(state_of "$label")
+  case "$state" in
+    MISSING)
+      if [ ! -f "$dest" ]; then
+        atomic_write "$dest" < "$src"
+        info "wrote $dest (Genesis block)"
+      else
+        tmp=$(tmpfile)
+        cat "$dest" > "$tmp"
+        printf '\n' >> "$tmp"
+        cat "$src" >> "$tmp"
+        atomic_write "$dest" < "$tmp"
+        info "updated $dest (existing content preserved, Genesis block appended)"
+      fi
+      ;;
+    UPDATE)
+      loc=$(locate_block "$dest")
+      sl=$(printf '%s' "$loc" | awk '{print $2}')
+      el=$(printf '%s' "$loc" | awk '{print $3}')
       tmp=$(tmpfile)
-      cat "$CLAUDE_MD" > "$tmp"
-      printf '\n' >> "$tmp"
-      cat "$INSTALL_SRC/CLAUDE.md.block" >> "$tmp"
-      atomic_write "$CLAUDE_MD" < "$tmp"
-      info "updated $CLAUDE_MD (existing content preserved, block appended)"
-    fi
-    ;;
-  *)
-    info "left $CLAUDE_MD untouched (managed block already present)"
-    ;;
-esac
+      # Everything outside the block is reproduced byte for byte. `head -n`
+      # covers only whole lines that are necessarily newline-terminated
+      # (another line follows them), and `tail -n +N` copies the remainder
+      # verbatim, including a file that ends without a final newline.
+      if [ "$sl" -gt 1 ]; then head -n "$((sl - 1))" "$dest" >> "$tmp"; fi
+      cat "$src" >> "$tmp"
+      tail -n "+$((el + 1))" "$dest" >> "$tmp"
+      atomic_write "$dest" < "$tmp"
+      info "updated $dest (Genesis block refreshed; the rest of the file untouched)"
+      ;;
+    CURRENT)
+      info "left $dest untouched (Genesis block already matches the current kit)"
+      ;;
+    LOCAL)
+      info "left $dest untouched (Genesis block hand-edited — the kit has not changed it since)"
+      ;;
+    *)
+      info "left $dest untouched (CONFLICT — resolve by hand)"
+      ;;
+  esac
+}
+
+apply_block "CLAUDE.md" "$CLAUDE_MD" "$CLAUDE_BLOCK_SRC"
+apply_block "AGENTS.md" "$AGENTS_MD" "$AGENTS_BLOCK_SRC"
 
 apply_managed_file() {
   local label="$1" dest="$2" src="$3" state
@@ -518,8 +700,13 @@ apply_managed_file() {
 }
 
 apply_managed_file ".genesis/GENESIS.md" "$GENESIS_MD" "$INSTALL_SRC/GENESIS.md"
-apply_managed_file ".claude/skills/genesis-wrap-up/SKILL.md" "$SKILL_MD" \
-  "$INSTALL_SRC/skills/genesis-wrap-up/SKILL.md"
+
+for skill in "${GENESIS_SKILLS[@]}"; do
+  for root in "${SKILL_ROOTS[@]}"; do
+    label=$(skill_dest "$skill" "$root")
+    apply_managed_file "$label" "$TARGET_ROOT/$label" "$(skill_src "$skill")"
+  done
+done
 
 case "$(state_of ".genesis/PROJECT.md")" in
   MISSING)
@@ -534,7 +721,10 @@ esac
 info ""
 info "Next steps:"
 info "  1. If .genesis/PROJECT.md was just created, fill it in before relying on it."
-info "  2. Run 'claude' from $TARGET_ROOT — CLAUDE.md now imports the Genesis method automatically."
+info "  2. Run your agent from $TARGET_ROOT. Both entry points lead to the same"
+info "     .genesis/GENESIS.md and .genesis/PROJECT.md:"
+info "       claude — reads CLAUDE.md, whose block imports both files."
+info "       codex  — reads AGENTS.md, whose block directs it to read both."
 
 # CONFLICT is already handled by the transaction gate above and cannot reach
 # here; it stays in the condition so that removing that gate can never make a

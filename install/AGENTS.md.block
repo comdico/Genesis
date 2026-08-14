@@ -1,0 +1,11 @@
+<!-- Genesis: managed block start (source: genesis-kit — do not hand-edit this block; run `genesis init` to update it) -->
+This repository is governed by the Genesis working method.
+
+Before doing any work here, read and follow both of these files:
+
+- `.genesis/GENESIS.md` — the working method itself
+- `.genesis/PROJECT.md` — this project's purpose, constraints, and real verification commands
+
+They are the canonical source for how work is done here. Read them rather than
+working from a summary of them.
+<!-- Genesis: managed block end -->
