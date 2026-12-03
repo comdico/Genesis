@@ -1721,6 +1721,14 @@ test_init_reports_claude_hook_registration() {
   run_genesis "$kit" "$proj" --check
   assert_rc 0
   assert_out_contains "registered in $GENESIS_CLAUDE_SETTINGS"
+
+  # The command exactly as the README gives it: a quoted path, which the
+  # JSON file stores with escaped quotes.
+  printf '%s\n' '{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"\"$HOME/.local/bin/genesis\" hook claude","timeout":15}]}]}}' \
+    > "$GENESIS_CLAUDE_SETTINGS"
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_out_contains "registered in $GENESIS_CLAUDE_SETTINGS"
 }
 
 test_wrap_up_skill_reports_repository_state() {

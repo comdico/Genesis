@@ -1160,7 +1160,9 @@ report_links "$TARGET_ROOT"
 report_agent_hooks() {
   local settings="${GENESIS_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
   info "Agent hooks (machine-local, reported only):"
-  if [ -f "$settings" ] && grep -q 'genesis hook claude' "$settings"; then
+  # The README's command quotes the path ("$HOME/.local/bin/genesis" hook
+  # claude), which in the JSON file reads genesis\" hook claude.
+  if [ -f "$settings" ] && grep -Eq 'genesis(\\")? hook claude' "$settings"; then
     printf '    %-38s -> %s\n' "Claude Code" "registered in $settings"
   else
     printf '    %-38s -> %s\n' "Claude Code" "not registered; see the README's \"Claude Code hooks\""
