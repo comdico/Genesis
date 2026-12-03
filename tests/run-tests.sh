@@ -1535,6 +1535,102 @@ test_checkout_of_a_stale_branch_warns() {
   assert_out_lacks "genesis:"
 }
 
+# A PATH with Git and jq but no genesis command, so the hooks' fallback to
+# $HOME/.local/bin/genesis — or to nothing — can be exercised.
+path_without_genesis() {
+  local d dirs="/usr/bin:/bin"
+  for d in "$(dirname "$(command -v git)")" "$(dirname "$(command -v jq)")"; do
+    dirs="$d:$dirs"
+  done
+  PATH="$dirs" command -v genesis >/dev/null 2>&1 && fail "genesis is in the system PATH; cannot test the fallback"
+  printf '%s\n' "$dirs"
+}
+
+test_checkout_of_a_branch_from_before_genesis_still_warns() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" bin="$TEST_DIR/bin" home="$TEST_DIR/home" bare
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  # "pre" is the commit before Genesis was installed: its tree has no state
+  # check, so checking it out removes the project's copy.
+  git -C "$proj" branch pre HEAD~1
+  export GENESIS_KIT_HOME="$kit"
+  bare=$(path_without_genesis)
+
+  # The genesis command on PATH runs the kit's copy.
+  mkdir -p "$bin" && ln -s "$GENESIS_BIN" "$bin/genesis"
+  set +e
+  OUT=$(PATH="$bin:$bare" git -C "$proj" switch pre 2>&1); RC=$?
+  set -e
+  assert_rc 0
+  [ ! -e "$proj/.genesis/bin/genesis-state" ] || fail "the fixture branch still has the state check"
+  assert_out_contains "genesis: pre does not contain released origin/main"
+  OUT=$(PATH="$bin:$bare" git -C "$proj" switch main 2>&1)
+  assert_out_lacks "genesis:"
+
+  # Not on PATH: $HOME/.local/bin/genesis.
+  mkdir -p "$home/.local/bin" && ln -s "$GENESIS_BIN" "$home/.local/bin/genesis"
+  OUT=$(HOME="$home" PATH="$bare" git -C "$proj" switch pre 2>&1)
+  assert_out_contains "genesis: pre does not contain released origin/main"
+
+  # pre-push reaches the fallback too, and never blocks.
+  set +e
+  OUT=$(HOME="$home" PATH="$bare" git -C "$proj" push -q origin pre 2>&1); RC=$?
+  set -e
+  assert_rc 0
+
+  # No genesis command anywhere: silent, and the Git command is unaffected.
+  set +e
+  OUT=$(HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" switch main 2>&1 && \
+        HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" switch pre 2>&1); RC=$?
+  set -e
+  assert_rc 0
+  assert_out_lacks "genesis:"
+  set +e
+  OUT=$(HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" push -q origin pre 2>&1); RC=$?
+  set -e
+  assert_rc 0
+
+  # Nor does the kit's copy go missing silently into an error: no kit, no output.
+  set +e
+  OUT=$(GENESIS_KIT_HOME="$TEST_DIR/no-kit" PATH="$bin:$bare" git -C "$proj" switch main 2>&1 && \
+        GENESIS_KIT_HOME="$TEST_DIR/no-kit" PATH="$bin:$bare" git -C "$proj" switch pre 2>&1); RC=$?
+  set -e
+  assert_rc 0
+  assert_out_lacks "genesis:"
+}
+
+test_claude_hook_warns_on_a_branch_from_before_genesis() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" plain="$TEST_DIR/plain" elsewhere="$TEST_DIR"
+  command -v jq >/dev/null 2>&1 || fail "jq is required by the Claude hook"
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  git -C "$proj" branch pre HEAD~1
+  GENESIS_QUIET=1 git -C "$proj" switch -q pre
+  [ ! -e "$proj/.genesis/bin/genesis-state" ] || fail "the fixture branch still has the state check"
+  export GENESIS_KIT_HOME="$kit"
+
+  # Recognised by its stamped Git hooks; warned by the kit's copy.
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $proj switch pre")"
+  assert_rc 0
+  printf '%s' "$OUT" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse"' >/dev/null \
+    || fail "hook output is not PostToolUse context" "$OUT"
+  assert_out_contains "pre does not contain released origin/main"
+  run_claude_hook "$(claude_event SessionStart "$proj")"
+  assert_out_contains "pre does not contain released origin/main"
+
+  # A repository with its own, non-Genesis hook is not a Genesis project.
+  new_project "$plain"
+  printf '#!/bin/sh\nexit 0\n' > "$plain/.git/hooks/post-checkout"
+  chmod +x "$plain/.git/hooks/post-checkout"
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $plain switch -c x")"
+  [ -z "$OUT" ] || fail "hook spoke in a repository without Genesis hooks" "$OUT"
+
+  # No kit to fall back on: silent, never an error.
+  GENESIS_KIT_HOME="$TEST_DIR/no-kit" run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $proj switch pre")"
+  assert_rc 0
+  [ -z "$OUT" ] || fail "hook spoke without a state check to run" "$OUT"
+}
+
 test_commit_and_release_push_warn_about_uncommitted_work() {
   local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
   new_kit "$kit"
@@ -1838,6 +1934,8 @@ ALL_TESTS=(
   test_script_stamp_supports_update_and_local_edit
   test_foreign_git_hook_is_left_untouched_without_blocking
   test_checkout_of_a_stale_branch_warns
+  test_checkout_of_a_branch_from_before_genesis_still_warns
+  test_claude_hook_warns_on_a_branch_from_before_genesis
   test_commit_and_release_push_warn_about_uncommitted_work
   test_state_check_is_read_only
   test_acceptance_report_separates_reviewed_from_committed

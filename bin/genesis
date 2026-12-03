@@ -57,6 +57,9 @@ Install or update the project-local Genesis working method in a Git project.
   genesis init --help       Show this message
   genesis hook claude       Claude Code hook entry point (reads the hook's JSON
                             on stdin; see the README). Warning only.
+  genesis hook git EVENT    Git hook fallback, run by the installed Git hooks
+                            when a checkout has removed the project's state
+                            check. Warning only.
 
 Managed surfaces:
   Agent entry points   CLAUDE.md and AGENTS.md. Genesis owns only its marked
@@ -165,10 +168,43 @@ EOF
 # usually starts outside the repository it works on, so the repository is
 # found from the command itself (`cd <dir>`, `git -C <dir>`), falling back to
 # the session's directory only when the command names none. It runs that
-# project's own installed .genesis/bin/genesis-state, does nothing outside a
-# Genesis project, prints nothing when there is nothing to say, and always
-# exits 0: a warning, never a gate.
+# project's state check (see state_check_for), does nothing outside a Genesis
+# project, prints nothing when there is nothing to say, and always exits 0: a
+# warning, never a gate.
 # ---------------------------------------------------------------------------
+
+# The Genesis project root containing directory $1. A repository is a Genesis
+# project when its Git hooks carry the Genesis stamp — they live in the Git
+# directory, so no checkout removes them — or when its working tree has the
+# state check.
+genesis_root() {
+  local root hooks h
+  [ -d "$1" ] || return 1
+  root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ -x "$root/.genesis/bin/genesis-state" ] && { printf '%s\n' "$root"; return 0; }
+  hooks=$(git -C "$root" rev-parse --git-path hooks 2>/dev/null) || return 1
+  case "$hooks" in /*) ;; *) hooks="$root/$hooks" ;; esac
+  for h in post-checkout post-merge post-commit pre-push; do
+    if grep -q '^# Genesis kit source:' "$hooks/$h" 2>/dev/null; then
+      printf '%s\n' "$root"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# The state check to run in project root $1: the project's own, or the kit's
+# when the working tree has none — a branch from before the project committed
+# it, whose checkout removed it.
+state_check_for() {
+  if [ -x "$1/.genesis/bin/genesis-state" ]; then
+    printf '%s\n' "$1/.genesis/bin/genesis-state"
+  elif [ -x "$KIT_HOME/install/bin/genesis-state" ]; then
+    printf '%s\n' "$KIT_HOME/install/bin/genesis-state"
+  else
+    return 1
+  fi
+}
 
 GIT_OPS_RE='switch|checkout|merge|pull|rebase|reset|stash|commit|push'
 
@@ -203,25 +239,17 @@ claude_hook_path() {
   printf '%s\n' "$p"
 }
 
-# The Genesis project root containing directory $1, if it has the state check.
-claude_hook_root() {
-  local root
-  [ -d "$1" ] || return 1
-  root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
-  [ -x "$root/.genesis/bin/genesis-state" ] || return 1
-  printf '%s\n' "$root"
-}
-
 claude_hook() {
-  local input event cwd tool cmd ops dirs d root roots="" msg out=""
+  local input event cwd tool cmd ops dirs d root roots="" msg out="" check
   command -v jq >/dev/null 2>&1 || return 0
   input=$(cat) || return 0
   event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || return 0
   cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
   case "$event" in
     SessionStart)
-      root=$(claude_hook_root "$cwd") || return 0
-      out=$(cd "$root" && .genesis/bin/genesis-state --hook session-start 2>/dev/null) || out=""
+      root=$(genesis_root "$cwd") || return 0
+      check=$(state_check_for "$root") || return 0
+      out=$(cd "$root" && "$check" --hook session-start 2>/dev/null) || out=""
       ;;
     PostToolUse)
       tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || return 0
@@ -233,12 +261,13 @@ claude_hook() {
       [ -n "$dirs" ] || dirs="$cwd"
       while IFS= read -r d; do
         [ -n "$d" ] || continue
-        root=$(claude_hook_root "$(claude_hook_path "$d" "$cwd")") || continue
+        root=$(genesis_root "$(claude_hook_path "$d" "$cwd")") || continue
         if printf '%s\n' "$roots" | grep -qxF -- "$root"; then continue; fi
         roots="$roots
 $root"
         # shellcheck disable=SC2086 # ops is a word list by construction
-        msg=$(cd "$root" && .genesis/bin/genesis-state --hook agent-git $ops 2>/dev/null) || msg=""
+        check=$(state_check_for "$root") || continue
+        msg=$(cd "$root" && "$check" --hook agent-git $ops 2>/dev/null) || msg=""
         if [ -n "$msg" ]; then
           out="$out${out:+
 }$msg"
@@ -254,12 +283,26 @@ EOF
     '{hookSpecificOutput: {hookEventName: $e, additionalContext: $c}}'
 }
 
-if [ "${1:-}" = hook ]; then
-  if [ "${2:-}" != claude ]; then
-    err "usage: genesis hook claude (reads a Claude Code hook's JSON on stdin)"
-    exit "$EXIT_ERROR"
+# genesis hook git <event> [args]: what an installed Git hook runs when the
+# working tree has no state check of its own. Output goes to stderr, as Git
+# hooks' does; pre-push's stdin is passed through, or drained.
+git_hook() {
+  local root check
+  if root=$(genesis_root "$PWD") && check=$(state_check_for "$root"); then
+    (cd "$root" && "$check" --hook "$@") >&2
+  elif [ "${1:-}" = pre-push ]; then
+    cat >/dev/null 2>&1
   fi
-  claude_hook || true
+}
+
+if [ "${1:-}" = hook ]; then
+  case "${2:-}" in
+    claude) claude_hook || true ;;
+    git) shift 2; [ $# -gt 0 ] && { git_hook "$@" || true; } ;;
+    *)
+      err "usage: genesis hook claude | genesis hook git <event> [args]"
+      exit "$EXIT_ERROR" ;;
+  esac
   exit 0
 fi
 
@@ -901,7 +944,7 @@ case "$SUBCOMMAND" in
     ;;
   init) ;;
   *)
-    err "unknown command '$SUBCOMMAND' (supported: init, hook claude)"
+    err "unknown command '$SUBCOMMAND' (supported: init, hook claude, hook git)"
     usage
     exit "$EXIT_ERROR"
     ;;

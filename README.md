@@ -281,7 +281,7 @@ matters. Everything here **warns; nothing blocks.**
 | File | Behavior |
 |---|---|
 | `.genesis/bin/genesis-state` | The read-only state check. Same update rules as `GENESIS.md`, stamped in a `#` comment, installed executable. |
-| `<hooks dir>/post-checkout`, `post-merge`, `post-commit`, `pre-push` | Three-line Git hooks that run the check and print any warning. Each always exits 0. |
+| `<hooks dir>/post-checkout`, `post-merge`, `post-commit`, `pre-push` | Short Git hooks that run the check and print any warning. Each always exits 0. |
 
 `genesis-state` never writes the working tree, the index, branches, the stash
 or remote refs, and never fetches. The *released revision* is the remote's
@@ -314,6 +314,14 @@ The hooks warn when:
 - a push to the release branch leaves working-tree changes unreleased.
 
 `GENESIS_QUIET=1` silences the hooks, for scripts that report for themselves.
+
+A branch from before the project committed `.genesis/bin/genesis-state` has
+none in its tree, so checking it out removes the project's copy — on exactly
+the stale branches the warnings exist for. The hooks then fall back to the
+installed `genesis` command (on `PATH`, else `$HOME/.local/bin/genesis`), whose
+`genesis hook git <event>` runs the kit's own copy from `GENESIS_KIT_HOME`.
+With neither the command nor the kit available they print nothing, and the
+Git command is unaffected either way.
 
 Git does not version its hooks directory, so the hooks are installed per
 clone (the path comes from `git rev-parse --git-path hooks`, which respects
@@ -349,10 +357,13 @@ Add those entries alongside any hooks already there; they replace nothing.
   `rebase`, `reset`, `stash`, `commit` or `push`, finds the repository from the
   command's `cd <dir>` or `git -C <dir>` (or the session's directory when the
   command names none), and runs that project's own installed
-  `.genesis/bin/genesis-state`;
+  `.genesis/bin/genesis-state` — or the kit's copy, when a checkout has
+  removed the project's;
 - at session start, does the same for the session's own directory;
-- does nothing at all outside a Genesis project, prints nothing when there is
-  nothing to say, and always exits 0.
+- does nothing at all outside a Genesis project — one whose Git hooks carry
+  the Genesis stamp, which no checkout removes, or whose working tree has the
+  state check — prints nothing when there is nothing to say, and always
+  exits 0.
 
 Its warnings arrive as context the agent cannot pipe away, which the Git hooks'
 printed output can be (`> /dev/null`). `genesis init` reports, for information
@@ -926,8 +937,9 @@ keeping even after you stop using the working cycle.
    Then delete the Git hooks Genesis installed — only those whose second line
    is `# Genesis kit source:` — from `$(git rev-parse --git-path hooks)`:
    `post-checkout`, `post-merge`, `post-commit`, `pre-push`. The machine-wide
-   Claude Code entry (`genesis hook claude`) does nothing in a project without
-   `.genesis/bin/genesis-state`, so it can stay for other projects.
+   Claude Code entry (`genesis hook claude`) does nothing in a project with
+   neither `.genesis/bin/genesis-state` nor Genesis Git hooks, so it can stay
+   for other projects.
 
    Leave the rest of `.claude/` and `.agents/` alone — they may hold unrelated
    project settings, skills, or plugin configuration.
@@ -1080,7 +1092,10 @@ direction: none of it may migrate into the always-loaded core.
 with `#`-comment provenance, updating and preserving local edits like any
 managed file; a foreign hook left untouched without blocking the run; a stale
 branch checkout warning with the catch-up command on its last line, while file
-checkouts, up-to-date branches and `GENESIS_QUIET` stay silent; commits and
+checkouts, up-to-date branches and `GENESIS_QUIET` stay silent; the same
+warning, from both the Git hooks and the Claude hook, on a branch from before
+Genesis was installed, through the `genesis` command on `PATH` or in
+`$HOME/.local/bin`, and silence with neither; commits and
 release pushes warning about uncommitted work while other pushes do not; every
 mode proven read-only against a stat-dirty index, staged and untracked files,
 and a remote that moved on without a fetch; the acceptance report separating
