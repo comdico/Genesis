@@ -55,6 +55,8 @@ Install or update the project-local Genesis working method in a Git project.
   genesis init --path DIR   Install/update in DIR's git root instead of cwd
   genesis init --check      Report installed state without writing anything
   genesis init --help       Show this message
+  genesis hook claude       Claude Code hook entry point (reads the hook's JSON
+                            on stdin; see the README). Warning only.
 
 Managed surfaces:
   Agent entry points   CLAUDE.md and AGENTS.md. Genesis owns only its marked
@@ -64,6 +66,12 @@ Managed surfaces:
                        .genesis/PROJECT.md, project-owned after creation.
   Skills               One canonical skill per name in the kit, deployed to
                        every supported agent's skill root.
+  State check          .genesis/bin/genesis-state, a read-only report of the
+                       repository's Git state, used by the hooks below and by
+                       the wrap-up skill.
+  Git hooks            post-checkout, post-merge, post-commit and pre-push in
+                       this clone's hooks directory. Each runs the state check
+                       and prints warnings only; none can fail a Git command.
 
 Per-file states:
   MISSING    Not installed here yet (file absent, or the Genesis block is
@@ -79,6 +87,9 @@ Per-file states:
              order. Left untouched — never overwritten, never guessed.
   BLOCKED    The kit's own managed source is uncommitted or unversioned, so
              no honest provenance can be recorded. Nothing is written.
+  FOREIGN    Git hooks only: a hook Genesis did not install already exists.
+             Left untouched, and it does not stop the rest of the run; that
+             Genesis warning is simply not active in this clone.
 
   .genesis/PROJECT.md is project-owned, so it is CURRENT whenever it exists.
   Where the kit's authoring prompts are still present in it, how many is
@@ -131,7 +142,7 @@ Provenance:
 
 Exit codes (highest-precedence state wins, in this order):
   6  BLOCKED  — kit source unusable; commit the kit before installing
-  3  DRIFT    — at least one LOCAL or CONFLICT file; nothing overwritten
+  3  DRIFT    — at least one LOCAL, CONFLICT or FOREIGN file; nothing overwritten
   5  MISSING  — Genesis is not installed here, or the install is incomplete
   4  UPDATE   — a safe kit update is available
   0  CURRENT  — installation matches the current kit (or the run succeeded)
@@ -145,6 +156,112 @@ Environment:
                       (default: ~/Documents/_Projects/Genesis/genesis-kit)
 EOF
 }
+
+# ---------------------------------------------------------------------------
+# genesis hook claude
+#
+# Claude Code hook entry point, registered once per machine in
+# ~/.claude/settings.json for SessionStart and PostToolUse (Bash). A session
+# usually starts outside the repository it works on, so the repository is
+# found from the command itself (`cd <dir>`, `git -C <dir>`), falling back to
+# the session's directory only when the command names none. It runs that
+# project's own installed .genesis/bin/genesis-state, does nothing outside a
+# Genesis project, prints nothing when there is nothing to say, and always
+# exits 0: a warning, never a gate.
+# ---------------------------------------------------------------------------
+
+GIT_OPS_RE='switch|checkout|merge|pull|rebase|reset|stash|commit|push'
+
+# The Git operations a shell command runs, space separated.
+claude_hook_ops() {
+  printf '%s\n' "$1" \
+    | grep -oE "(^|[^[:alnum:]_./-])git([[:space:]]+(-C|-c)[[:space:]]+(\"[^\"]*\"|'[^']*'|[^[:space:]]+)|[[:space:]]+--?[[:alnum:]-]+)*[[:space:]]+($GIT_OPS_RE)([^[:alnum:]_-]|\$)" \
+    | sed -E "s/.*[[:space:]]($GIT_OPS_RE)([^[:alnum:]_-]|\$)\$/\1/" \
+    | sort -u | tr '\n' ' '
+}
+
+# Directories a shell command runs Git in: every `cd <dir>` and `git -C <dir>`.
+claude_hook_dirs() {
+  printf '%s\n' "$1" \
+    | grep -oE "(^|[;&|[:space:](])cd[[:space:]]+(\"[^\"]*\"|'[^']*'|[^[:space:];&|)]+)" \
+    | sed -E "s/^[;&|[:space:](]?cd[[:space:]]+//"
+  printf '%s\n' "$1" \
+    | grep -oE "git[[:space:]]+-C[[:space:]]+(\"[^\"]*\"|'[^']*'|[^[:space:];&|)]+)" \
+    | sed -E 's/^git[[:space:]]+-C[[:space:]]+//'
+}
+
+# An absolute path for a directory named in a command, relative to $2.
+claude_hook_path() {
+  local p="$1" base="$2"
+  p="${p#\"}"; p="${p%\"}"; p="${p#\'}"; p="${p%\'}"
+  case "$p" in
+    "~") p="$HOME" ;;
+    "~/"*) p="$HOME/${p#\~/}" ;;
+    '$HOME'*) p="$HOME${p#\$HOME}" ;;
+  esac
+  case "$p" in /*) ;; *) p="$base/$p" ;; esac
+  printf '%s\n' "$p"
+}
+
+# The Genesis project root containing directory $1, if it has the state check.
+claude_hook_root() {
+  local root
+  [ -d "$1" ] || return 1
+  root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ -x "$root/.genesis/bin/genesis-state" ] || return 1
+  printf '%s\n' "$root"
+}
+
+claude_hook() {
+  local input event cwd tool cmd ops dirs d root roots="" msg out=""
+  command -v jq >/dev/null 2>&1 || return 0
+  input=$(cat) || return 0
+  event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null) || return 0
+  cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null) || cwd=""
+  case "$event" in
+    SessionStart)
+      root=$(claude_hook_root "$cwd") || return 0
+      out=$(cd "$root" && .genesis/bin/genesis-state --hook session-start 2>/dev/null) || out=""
+      ;;
+    PostToolUse)
+      tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || return 0
+      [ "$tool" = Bash ] || return 0
+      cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // empty' 2>/dev/null) || return 0
+      ops=$(claude_hook_ops "$cmd")
+      [ -n "${ops// /}" ] || return 0
+      dirs=$(claude_hook_dirs "$cmd")
+      [ -n "$dirs" ] || dirs="$cwd"
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        root=$(claude_hook_root "$(claude_hook_path "$d" "$cwd")") || continue
+        if printf '%s\n' "$roots" | grep -qxF -- "$root"; then continue; fi
+        roots="$roots
+$root"
+        # shellcheck disable=SC2086 # ops is a word list by construction
+        msg=$(cd "$root" && .genesis/bin/genesis-state --hook agent-git $ops 2>/dev/null) || msg=""
+        if [ -n "$msg" ]; then
+          out="$out${out:+
+}$msg"
+        fi
+      done <<EOF
+$dirs
+EOF
+      ;;
+    *) return 0 ;;
+  esac
+  [ -n "$out" ] || return 0
+  jq -n --arg e "$event" --arg c "$out" \
+    '{hookSpecificOutput: {hookEventName: $e, additionalContext: $c}}'
+}
+
+if [ "${1:-}" = hook ]; then
+  if [ "${2:-}" != claude ]; then
+    err "usage: genesis hook claude (reads a Claude Code hook's JSON on stdin)"
+    exit "$EXIT_ERROR"
+  fi
+  claude_hook || true
+  exit 0
+fi
 
 TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/genesis.XXXXXX")
 trap 'rm -rf "$TMPROOT"' EXIT
@@ -185,7 +302,8 @@ atomic_write() {
 # ("... source: GENESIS_SOURCE_PLACEHOLDER -->") normalizes to the same
 # placeholder, so kit sources and installed copies are directly comparable.
 normalize_provenance() {
-  sed -E 's/^<!-- Genesis kit source:.*-->$/<!-- Genesis kit source: STAMP -->/'
+  sed -E -e 's/^<!-- Genesis kit source:.*-->$/<!-- Genesis kit source: STAMP -->/' \
+         -e 's/^# Genesis kit source:.*$/# Genesis kit source: STAMP/'
 }
 
 # Write the provenance-normalized form of file $1 to file $2.
@@ -250,10 +368,11 @@ source_state() {
 # Fails if the file carries no parseable "commit <sha>" stamp.
 installed_commit() {
   local sha
+  # HTML-comment form for Markdown; `#`-comment form for scripts and hooks.
   sha=$(awk '
-    /^<!-- Genesis kit source: commit [0-9a-fA-F]+/ {
+    /^(<!-- |# )Genesis kit source: commit [0-9a-fA-F]+/ {
       s = $0
-      sub(/^<!-- Genesis kit source: commit /, "", s)
+      sub(/^(<!-- |# )Genesis kit source: commit /, "", s)
       sub(/[^0-9a-fA-F].*$/, "", s)
       print s
       exit
@@ -782,7 +901,7 @@ case "$SUBCOMMAND" in
     ;;
   init) ;;
   *)
-    err "unknown command '$SUBCOMMAND' (only 'init' is supported)"
+    err "unknown command '$SUBCOMMAND' (supported: init, hook claude)"
     usage
     exit "$EXIT_ERROR"
     ;;
@@ -971,6 +1090,33 @@ for skill in "${GENESIS_SKILLS[@]}"; do
   done
 done
 
+# The read-only state check: an executable, otherwise an ordinary managed file.
+STATE_LABEL=".genesis/bin/genesis-state"
+add_plan "Repository state check" "$STATE_LABEL" \
+  "$(plan_managed_file "$TARGET_ROOT/$STATE_LABEL" "$INSTALL_SRC/bin/genesis-state")"
+
+# Git hooks live in this clone's hooks directory, which Git does not version,
+# so each clone is installed separately. A hook Genesis did not install is
+# never overwritten and never stops the run (FOREIGN).
+GENESIS_HOOKS=(post-checkout post-merge post-commit pre-push)
+HOOKS_DIR=$(git -C "$TARGET_ROOT" rev-parse --git-path hooks)
+case "$HOOKS_DIR" in /*) ;; *) HOOKS_DIR="$TARGET_ROOT/$HOOKS_DIR" ;; esac
+hook_label() { printf '%s/%s\n' "${HOOKS_DIR#"$TARGET_ROOT"/}" "$1"; }
+
+plan_hook_file() {
+  local dest="$1" src="$2"
+  if [ -f "$dest" ] && ! grep -q '^# Genesis kit source:' "$dest"; then
+    printf 'FOREIGN|an existing hook Genesis did not install — left untouched; this warning is not active here\n'
+    return 0
+  fi
+  plan_managed_file "$dest" "$src"
+}
+
+for hook in "${GENESIS_HOOKS[@]}"; do
+  add_plan "Git hooks (this clone)" "$(hook_label "$hook")" \
+    "$(plan_hook_file "$HOOKS_DIR/$hook" "$INSTALL_SRC/hooks/$hook")"
+done
+
 state_of() {
   local want="$1" i
   for i in "${!PLAN_LABELS[@]}"; do
@@ -1008,13 +1154,28 @@ info ""
 # state of this project's kit-managed files.
 report_links "$TARGET_ROOT"
 
+# Claude Code hooks are registered per machine, not per project, because a
+# session usually starts outside the repository it works on. Reported as
+# information only: never part of the exit code, and nothing is written.
+report_agent_hooks() {
+  local settings="${GENESIS_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
+  info "Agent hooks (machine-local, reported only):"
+  if [ -f "$settings" ] && grep -q 'genesis hook claude' "$settings"; then
+    printf '    %-38s -> %s\n' "Claude Code" "registered in $settings"
+  else
+    printf '    %-38s -> %s\n' "Claude Code" "not registered; see the README's \"Claude Code hooks\""
+  fi
+  info ""
+}
+report_agent_hooks
+
 # Highest-precedence state wins: a blocked kit source has to be fixed before
 # anything else can be judged; drift is the thing a human must resolve; a
 # missing install is more fundamental than an available update.
 summarize() {
   if has_state BLOCKED; then
     printf 'BLOCKED|kit source unusable; nothing can be installed or updated from it|%s\n' "$EXIT_KIT_UNUSABLE"
-  elif has_state CONFLICT || has_state LOCAL; then
+  elif has_state CONFLICT || has_state LOCAL || has_state FOREIGN; then
     printf 'DRIFT|kit-managed files were left untouched; review them by hand|%s\n' "$EXIT_DRIFT"
   elif has_state MISSING; then
     printf 'MISSING|Genesis is not installed here, or the installation is incomplete|%s\n' "$EXIT_MISSING"
@@ -1110,13 +1271,17 @@ apply_block "CLAUDE.md" "$CLAUDE_MD" "$CLAUDE_BLOCK_SRC"
 apply_block "AGENTS.md" "$AGENTS_MD" "$AGENTS_BLOCK_SRC"
 
 apply_managed_file() {
-  local label="$1" dest="$2" src="$3" state
+  local label="$1" dest="$2" src="$3" mode="${4:-}" state
   state=$(state_of "$label")
   case "$state" in
     MISSING|UPDATE)
       mkdir -p "$(dirname "$dest")"
       stamp_provenance < "$src" | atomic_write "$dest"
+      if [ "$mode" = exec ]; then chmod +x "$dest"; fi
       info "wrote $dest ($SOURCE_LABEL)"
+      ;;
+    FOREIGN)
+      info "left $dest untouched (not installed by Genesis)"
       ;;
     CURRENT)
       info "left $dest untouched (already matches the current kit)"
@@ -1137,6 +1302,12 @@ for skill in "${GENESIS_SKILLS[@]}"; do
     label=$(skill_dest "$skill" "$root")
     apply_managed_file "$label" "$TARGET_ROOT/$label" "$(skill_src "$skill")"
   done
+done
+
+apply_managed_file "$STATE_LABEL" "$TARGET_ROOT/$STATE_LABEL" "$INSTALL_SRC/bin/genesis-state" exec
+
+for hook in "${GENESIS_HOOKS[@]}"; do
+  apply_managed_file "$(hook_label "$hook")" "$HOOKS_DIR/$hook" "$INSTALL_SRC/hooks/$hook" exec
 done
 
 case "$(state_of ".genesis/PROJECT.md")" in
@@ -1160,7 +1331,7 @@ info "       codex  — reads AGENTS.md, whose block directs it to read both."
 # CONFLICT is already handled by the transaction gate above and cannot reach
 # here; it stays in the condition so that removing that gate can never make a
 # drifted installation report CURRENT.
-if has_state LOCAL || has_state CONFLICT; then
+if has_state LOCAL || has_state CONFLICT || has_state FOREIGN; then
   info ""
   info "Summary: DRIFT — a kit-managed file was left untouched; review it by hand."
   exit "$EXIT_DRIFT"

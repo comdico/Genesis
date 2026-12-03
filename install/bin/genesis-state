@@ -1,0 +1,378 @@
+#!/usr/bin/env bash
+# Genesis kit source: GENESIS_SOURCE_PLACEHOLDER
+#
+# genesis-state — read-only report of this repository's Git state.
+#
+#   genesis-state                       report branch, uncommitted work, and
+#                                       how the working tree relates to the
+#                                       released revision
+#   genesis-state --against <commit>    acceptance report: how the working
+#                                       tree (what was reviewed) relates to
+#                                       the commit submitted for acceptance,
+#                                       plus the working-tree fingerprint
+#   genesis-state --fingerprint         print the working-tree fingerprint
+#   genesis-state --hook <event> [...]  short warnings for Git and agent hooks
+#
+#   --release-ref <ref>   the released revision (default: origin/HEAD's target,
+#                         e.g. origin/main). Without one, release comparisons
+#                         are skipped and the report says so.
+#
+# It never writes: not the working tree, the index, branches, the stash, or
+# remote refs. It never fetches. Hook mode always exits 0 and prints nothing
+# when there is nothing relevant to say. GENESIS_QUIET=1 silences hook mode.
+#
+# Kit-managed: improve it in the Genesis kit, not in a project's copy.
+
+set -u
+# Read-only means read-only. `git status` honours this and leaves .git/index
+# alone; porcelain `git diff` against the working tree does not, so this script
+# never runs one: working-tree comparisons are built from `git status`, tree
+# diffs and content hashes instead.
+export GIT_OPTIONAL_LOCKS=0
+export LC_ALL=C
+# Paths printed raw, so the names Git lists are the names on disk.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.quotePath GIT_CONFIG_VALUE_0=false
+
+LIMIT=8
+
+die() { printf 'genesis-state: %s\n' "$1" >&2; exit 1; }
+
+usage() { sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'; }
+
+MODE=report
+AGAINST=""
+HOOK_EVENT=""
+RELEASE_REF=""
+HOOK_ARGS=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --against) shift; [ $# -gt 0 ] || die "--against needs a commit"; MODE=against; AGAINST="$1" ;;
+    --fingerprint) MODE=fingerprint ;;
+    --release-ref) shift; [ $# -gt 0 ] || die "--release-ref needs a ref"; RELEASE_REF="$1" ;;
+    --hook)
+      shift; [ $# -gt 0 ] || die "--hook needs an event"
+      MODE=hook; HOOK_EVENT="$1"; shift
+      HOOK_ARGS=("$@"); break ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown argument '$1' (see --help)" ;;
+  esac
+  shift
+done
+
+if [ "$MODE" = hook ]; then
+  # A hook must never break or slow the Git operation it follows.
+  if [ "${GENESIS_QUIET:-}" = 1 ]; then
+    [ "$HOOK_EVENT" = pre-push ] && cat >/dev/null 2>&1
+    exit 0
+  fi
+fi
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || {
+  [ "$MODE" = hook ] && exit 0
+  die "not inside a Git work tree"
+}
+cd "$ROOT" || exit 1
+
+if ! git rev-parse --verify -q HEAD >/dev/null; then
+  [ "$MODE" = hook ] && exit 0
+  die "this repository has no commits yet"
+fi
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/genesis-state.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' EXIT
+
+# ---------------------------------------------------------------------------
+# facts
+# ---------------------------------------------------------------------------
+
+BRANCH=$(git symbolic-ref -q --short HEAD 2>/dev/null || printf 'detached HEAD')
+HEAD_SHORT=$(git rev-parse --short HEAD)
+
+resolve_release_ref() {
+  local ref="$RELEASE_REF" sym
+  if [ -z "$ref" ]; then
+    sym=$(git symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null) || return 1
+    ref="${sym#refs/remotes/}"
+  fi
+  git rev-parse --verify -q "$ref^{commit}" >/dev/null || return 1
+  printf '%s\n' "$ref"
+}
+REL=$(resolve_release_ref || true)
+[ -n "$RELEASE_REF" ] && [ -z "$REL" ] && [ "$MODE" != hook ] && \
+  die "release ref '$RELEASE_REF' does not resolve to a commit"
+
+# Uncommitted: tracked files whose working-tree content differs from HEAD,
+# plus untracked files Git does not ignore. This is what anything serving the
+# working tree shows that no commit contains.
+git status --porcelain -z --untracked-files=all --no-renames 2>/dev/null \
+  | tr '\0' '\n' > "$TMP/status"
+grep -v '^?? ' "$TMP/status" | cut -c4- | sort -u > "$TMP/changed"
+grep '^?? ' "$TMP/status" | cut -c4- | sort -u > "$TMP/untracked"
+sort -u "$TMP/changed" "$TMP/untracked" > "$TMP/uncommitted"
+
+count() { grep -c . "$1" 2>/dev/null || true; }
+
+# Up to $LIMIT entries of a list file, comma separated, with a tail. No
+# trailing newline: callers embed it in a line of their own.
+inline_list() {
+  local file="$1" n
+  n=$(count "$file")
+  head -n "$LIMIT" "$file" | paste -sd, - | sed 's/,/, /g' | tr -d '\n'
+  if [ "$n" -gt "$LIMIT" ]; then printf ' (+%s more)' "$((n - LIMIT))"; fi
+}
+
+# Print a list file one entry per line, indented, with a tail.
+block_list() {
+  local file="$1" prefix="$2" n
+  n=$(count "$file")
+  head -n "$LIMIT" "$file" | sed "s|^|$prefix|"
+  [ "$n" -gt "$LIMIT" ] && printf '%s… and %s more\n' "$prefix" "$((n - LIMIT))"
+  return 0
+}
+
+# Status letter for one uncommitted path.
+status_of() {
+  if grep -qxF -- "$1" "$TMP/untracked"; then printf '?'
+  elif [ -e "$1" ] || [ -L "$1" ]; then printf 'M'
+  else printf 'D'; fi
+}
+
+# The working tree as served, independent of where the line between committed
+# and uncommitted falls: HEAD's tree with every uncommitted change applied.
+# Hashes content the way Git would store it, writing nothing.
+fingerprint() {
+  local f="$TMP/fp"
+  git ls-tree -r --full-tree HEAD \
+    | awk -F'\t' -v skipf="$TMP/uncommitted" '
+        BEGIN { while ((getline l < skipf) > 0) skip[l] = 1 }
+        !($2 in skip) { split($1, a, " "); print $2 "\t" a[3] }' > "$f"
+  : > "$TMP/present"
+  while IFS= read -r p; do
+    if [ -f "$p" ] || [ -L "$p" ]; then printf '%s\n' "$p" >> "$TMP/present"; fi
+  done < "$TMP/uncommitted"
+  if [ -s "$TMP/present" ]; then
+    git hash-object --stdin-paths < "$TMP/present" > "$TMP/hashes"
+    paste "$TMP/present" "$TMP/hashes" >> "$f"
+  fi
+  sort "$f" | shasum -a 256 | cut -c1-12
+}
+
+# Files whose working-tree content differs from commit $1, sorted, on stdout.
+# Committed differences come from a tree-to-tree diff; for uncommitted files
+# the working-tree content is hashed and compared with the commit's blob.
+differs_from() {
+  local c="$1" p wt cb
+  git diff --name-only --no-renames HEAD "$c" -- | sort -u > "$TMP/df-tree"
+  comm -23 "$TMP/df-tree" "$TMP/uncommitted"
+  while IFS= read -r p; do
+    cb=$(git rev-parse -q --verify "$c:$p" 2>/dev/null) || cb=""
+    if [ -f "$p" ] || [ -L "$p" ]; then
+      wt=$(git hash-object -- "$p")
+      [ "$wt" = "$cb" ] || printf '%s\n' "$p"
+    elif [ -n "$cb" ]; then
+      printf '%s\n' "$p"
+    fi
+  done < "$TMP/uncommitted"
+}
+
+# Release-relative facts. Set by release_facts; empty when there is no REL.
+REL_SHORT=""; CONTAINS=1; BEHIND=0; FF_OK=0
+release_facts() {
+  [ -n "$REL" ] || return 0
+  REL_SHORT=$(git rev-parse --short "$REL")
+  if git merge-base --is-ancestor "$REL" HEAD; then
+    CONTAINS=1
+  else
+    CONTAINS=0
+    BEHIND=$(git rev-list --count "HEAD..$REL")
+    if git merge-base --is-ancestor HEAD "$REL"; then FF_OK=1; fi
+    # Files the release changed since this branch left it: the working tree
+    # now serves older versions of these.
+    git diff --name-only --no-renames "HEAD...$REL" -- > "$TMP/older" 2>/dev/null
+  fi
+}
+release_facts
+
+# ---------------------------------------------------------------------------
+# hook mode
+# ---------------------------------------------------------------------------
+
+warn_behind() {
+  [ -n "$REL" ] && [ "$CONTAINS" = 0 ] || return 0
+  local n
+  n=$(count "$TMP/older")
+  printf 'genesis: %s does not contain released %s (%s); it is %s commit(s) behind.\n' \
+    "$BRANCH" "$REL" "$REL_SHORT" "$BEHIND"
+  if [ "$n" -gt 0 ]; then
+    printf 'genesis: The working tree serves older versions of %s file(s): %s\n' "$n" "$(inline_list "$TMP/older")"
+  fi
+  if [ "$FF_OK" = 1 ]; then
+    printf 'genesis: To catch up without touching uncommitted work: git merge --ff-only %s\n' "$REL"
+  else
+    printf 'genesis: %s has diverged from %s: merge it before reviewing or uploading anything from this working tree.\n' \
+      "$BRANCH" "$REL"
+  fi
+}
+
+warn_uncommitted() {
+  local why="$1" n
+  n=$(count "$TMP/uncommitted")
+  [ "$n" -gt 0 ] || return 0
+  case "$why" in
+    commit)
+      printf 'genesis: %s uncommitted change(s) remain outside commit %s: %s\n' "$n" "$HEAD_SHORT" "$(inline_list "$TMP/uncommitted")"
+      printf 'genesis: They are visible in the working tree but in no commit.\n' ;;
+    push)
+      printf 'genesis: %s working-tree change(s) are in no commit and will not be released: %s\n' "$n" "$(inline_list "$TMP/uncommitted")" ;;
+    session)
+      printf 'genesis: %s has %s uncommitted change(s), visible in the working tree but in no commit: %s\n' \
+        "$(basename "$ROOT")" "$n" "$(inline_list "$TMP/uncommitted")" ;;
+  esac
+}
+
+if [ "$MODE" = hook ]; then
+  case "$HOOK_EVENT" in
+    post-checkout)
+      # Arguments: previous HEAD, new HEAD, 1 for a branch checkout. A file
+      # checkout (0) changes no branch and says nothing.
+      [ "${HOOK_ARGS[2]:-0}" = 1 ] && warn_behind ;;
+    post-merge)
+      warn_behind ;;
+    post-commit)
+      warn_uncommitted commit ;;
+    pre-push)
+      # Arguments: remote name, URL. Stdin: one line per ref being pushed.
+      remote="${HOOK_ARGS[0]:-}"
+      releasing=0
+      if [ -n "$REL" ]; then
+        rel_remote="${REL%%/*}"; rel_branch="${REL#*/}"
+        while read -r _lref _lsha rref _rsha; do
+          [ "$remote" = "$rel_remote" ] && [ "$rref" = "refs/heads/$rel_branch" ] && releasing=1
+        done
+      fi
+      cat >/dev/null 2>&1
+      [ "$releasing" = 1 ] && warn_uncommitted push ;;
+    session-start)
+      warn_behind
+      warn_uncommitted session ;;
+    agent-git)
+      # Arguments: the Git operations an agent's command just ran.
+      ops=" ${HOOK_ARGS[*]:-} "
+      case "$ops" in
+        *" switch "*|*" checkout "*|*" merge "*|*" pull "*|*" rebase "*|*" reset "*|*" stash "*) warn_behind ;;
+      esac
+      case "$ops" in *" commit "*) warn_uncommitted commit ;; esac
+      case "$ops" in *" push "*) warn_uncommitted push ;; esac ;;
+    *) ;;
+  esac
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# report modes
+# ---------------------------------------------------------------------------
+
+if [ "$MODE" = fingerprint ]; then
+  fingerprint
+  exit 0
+fi
+
+subject_of() { git log -1 --format='%h %s' "$1"; }
+
+print_uncommitted() {
+  local n
+  n=$(count "$TMP/uncommitted")
+  if [ "$n" -eq 0 ]; then
+    printf '  Uncommitted:  none\n'
+  else
+    printf '  Uncommitted:  %s change(s), visible in the working tree but in no commit\n' "$n"
+    while IFS= read -r p; do printf '%s %s\n' "$(status_of "$p")" "$p"; done < "$TMP/uncommitted" \
+      > "$TMP/uncommitted-status"
+    block_list "$TMP/uncommitted-status" '    '
+  fi
+}
+
+print_release() {
+  if [ -z "$REL" ]; then
+    printf '  Released:     no released revision known (no origin/HEAD); release comparisons skipped\n'
+    return 0
+  fi
+  if [ "$CONTAINS" = 1 ]; then
+    printf '  Released:     %s @ %s, contained in HEAD\n' "$REL" "$REL_SHORT"
+  else
+    printf '  Released:     %s @ %s, NOT contained in HEAD (%s commit(s) behind)\n' "$REL" "$REL_SHORT" "$BEHIND"
+    if [ -s "$TMP/older" ]; then
+      printf '    The working tree serves older versions of:\n'
+      block_list "$TMP/older" '      '
+    fi
+    if [ "$FF_OK" = 1 ]; then
+      printf '    To catch up without touching uncommitted work: git merge --ff-only %s\n' "$REL"
+    else
+      printf '    The branch has diverged from %s: merge it to catch up.\n' "$REL"
+    fi
+  fi
+  differs_from "$REL" | sort -u > "$TMP/vsrel-all"
+  local n
+  n=$(count "$TMP/vsrel-all")
+  if [ "$n" -eq 0 ]; then
+    printf '  Working tree vs %s: identical\n' "$REL"
+  else
+    printf '  Working tree vs %s: %s file(s) differ\n' "$REL" "$n"
+    block_list "$TMP/vsrel-all" '    '
+  fi
+}
+
+if [ "$MODE" = report ]; then
+  printf 'Genesis state: %s\n' "$ROOT"
+  printf '  Branch:       %s @ %s\n' "$BRANCH" "$(subject_of HEAD)"
+  print_uncommitted
+  print_release
+  exit 0
+fi
+
+# --against <commit>
+C=$(git rev-parse --verify -q "$AGAINST^{commit}") || die "'$AGAINST' is not a commit"
+C_SHORT=$(git rev-parse --short "$C")
+
+# The commit's own changes: relative to where it left the released line, or
+# to its parent when there is no released revision.
+if [ -n "$REL" ] && base=$(git merge-base "$REL" "$C" 2>/dev/null); then :
+elif base=$(git rev-parse -q --verify "$C^" 2>/dev/null); then :
+else base=$(git hash-object -t tree /dev/null); fi
+git diff --name-only --no-renames "$base" "$C" -- | sort -u > "$TMP/changeset"
+
+# What the working tree serves that differs from the commit.
+differs_from "$C" | sort -u > "$TMP/vsc-all"
+comm -12 "$TMP/vsc-all" "$TMP/changeset" > "$TMP/overlap"
+comm -23 "$TMP/vsc-all" "$TMP/changeset" > "$TMP/notinc"
+
+printf 'Acceptance check: %s\n' "$ROOT"
+printf '  Accepted commit: %s\n' "$(subject_of "$C")"
+if git merge-base --is-ancestor "$C" HEAD; then
+  printf '  HEAD:            %s @ %s, contains the accepted commit\n' "$BRANCH" "$HEAD_SHORT"
+  git log --format='%h %s' "$C..HEAD" > "$TMP/after"
+  if [ -s "$TMP/after" ]; then
+    printf '  WARNING: %s commit(s) on this branch after the accepted commit:\n' "$(count "$TMP/after")"
+    block_list "$TMP/after" '    '
+  fi
+else
+  printf '  WARNING: HEAD (%s @ %s) does not contain the accepted commit; the working tree is not showing it.\n' \
+    "$BRANCH" "$HEAD_SHORT"
+fi
+if [ ! -s "$TMP/vsc-all" ]; then
+  printf '  Working tree:    matches %s exactly; what is served is what was committed\n' "$C_SHORT"
+else
+  if [ -s "$TMP/overlap" ]; then
+    printf '  WARNING: the working tree differs from %s in files the commit changes;\n' "$C_SHORT"
+    printf '           the version reviewed is not the version committed:\n'
+    block_list "$TMP/overlap" '    '
+  fi
+  if [ -s "$TMP/notinc" ]; then
+    printf '  WARNING: the working tree also serves changes that are not in %s:\n' "$C_SHORT"
+    block_list "$TMP/notinc" '    '
+  fi
+fi
+printf '  Working-tree fingerprint: %s\n' "$(fingerprint)"
+printf '    (identifies exactly what the working tree serves; a release compares it)\n'
+exit 0

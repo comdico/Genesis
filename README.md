@@ -57,7 +57,9 @@ source ~/.zshrc
 file.) Run `command -v genesis` again to confirm it now resolves.
 
 Run the `cp`/`chmod` step again any time `bin/genesis` changes in this repo —
-there is no separate updater; re-copying is the update.
+there is no separate updater; re-copying is the update. The installed command
+is also the [Claude Code hook](#claude-code-hooks) entry point, so re-copying
+updates that too.
 
 ## Adopt Genesis in a project
 
@@ -267,6 +269,95 @@ Those are the skills Genesis **owns**. A project may also adopt a skill
 created outside Genesis; that is a different lifecycle, and an entirely
 project-owned one — see [Third-party skills](#third-party-skills).
 
+### Repository state check and Git hooks
+
+Agents and people alike lose track of what the working tree holds: which
+branch is checked out, what is uncommitted, and whether that matches what was
+released. Anything that serves the working tree directly — a local preview, a
+staging site — shows that state, not a commit, and a release ships commits.
+Genesis installs one read-only check for this and runs it at the moments it
+matters. Everything here **warns; nothing blocks.**
+
+| File | Behavior |
+|---|---|
+| `.genesis/bin/genesis-state` | The read-only state check. Same update rules as `GENESIS.md`, stamped in a `#` comment, installed executable. |
+| `<hooks dir>/post-checkout`, `post-merge`, `post-commit`, `pre-push` | Three-line Git hooks that run the check and print any warning. Each always exits 0. |
+
+`genesis-state` never writes the working tree, the index, branches, the stash
+or remote refs, and never fetches. The *released revision* is the remote's
+default branch (`origin/HEAD`, for example `origin/main`); `--release-ref`
+overrides it, and without one the release comparisons are skipped.
+
+```bash
+.genesis/bin/genesis-state                    # branch, uncommitted work, vs released
+.genesis/bin/genesis-state --against <commit> # acceptance report
+.genesis/bin/genesis-state --fingerprint      # working-tree fingerprint only
+```
+
+`--against <commit>` compares the working tree — what was reviewed, wherever
+the working tree is served — with the commit submitted for acceptance: files
+the commit changes whose working-tree version differs (the version reviewed
+is not the version committed), other changes the working tree serves that the
+commit does not contain, commits added after it, and whether `HEAD` contains
+it at all. It ends with a **working-tree fingerprint**: a hash of exactly what
+the working tree serves, independent of where the line between committed and
+uncommitted falls, so committing reviewed changes does not change it. A
+release script can compare it to tell whether what it releases is what was
+reviewed. Nothing is stored; the fingerprint travels in the acceptance report.
+
+The hooks warn when:
+
+- a branch checkout or merge leaves `HEAD` without the released revision —
+  naming the files now older than the release, with the catch-up command on
+  the last line;
+- a commit leaves uncommitted changes behind;
+- a push to the release branch leaves working-tree changes unreleased.
+
+`GENESIS_QUIET=1` silences the hooks, for scripts that report for themselves.
+
+Git does not version its hooks directory, so the hooks are installed per
+clone (the path comes from `git rev-parse --git-path hooks`, which respects
+`core.hooksPath`). A hook Genesis did not install is never overwritten: it is
+reported `FOREIGN`, left byte-for-byte as it was, and does not stop the rest
+of the run. Git's `.sample` files are ignored.
+
+### Claude Code hooks
+
+Claude Code loads a project's `.claude/settings.json` only from the directory
+a session starts in, and a session often starts outside the repository it
+works on — a parent workspace, another project — and reaches it with `cd` or
+`git -C`. So the Claude hooks are registered **once per machine**, in
+`~/.claude/settings.json`, and the repository is found from each command:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "\"$HOME/.local/bin/genesis\" hook claude", "timeout": 15 } ] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "\"$HOME/.local/bin/genesis\" hook claude", "timeout": 15 } ] }
+    ]
+  }
+}
+```
+
+Add those entries alongside any hooks already there; they replace nothing.
+`genesis hook claude` reads the hook's JSON on stdin (it needs `jq`) and:
+
+- after a Bash command that runs `git switch`, `checkout`, `merge`, `pull`,
+  `rebase`, `reset`, `stash`, `commit` or `push`, finds the repository from the
+  command's `cd <dir>` or `git -C <dir>` (or the session's directory when the
+  command names none), and runs that project's own installed
+  `.genesis/bin/genesis-state`;
+- at session start, does the same for the session's own directory;
+- does nothing at all outside a Genesis project, prints nothing when there is
+  nothing to say, and always exits 0.
+
+Its warnings arrive as context the agent cannot pipe away, which the Git hooks'
+printed output can be (`> /dev/null`). `genesis init` reports, for information
+only, whether the entry is registered; it never edits machine settings.
+
 ### How a kit-managed file is updated
 
 A kit improvement should reach the projects that never touched their copy,
@@ -377,7 +468,7 @@ are in different states, the highest-precedence one wins, in this order:
 | Exit | State | Meaning |
 |---|---|---|
 | `6` | `BLOCKED` | The kit's managed sources are uncommitted or unversioned. Nothing can be installed from it until that is fixed, and nothing is written. |
-| `3` | `DRIFT` | At least one kit-managed file is `LOCAL` or `CONFLICT`. Nothing was overwritten; a human has to resolve it. A `CONFLICT` additionally stops every other write in that run; a `LOCAL` on its own does not. |
+| `3` | `DRIFT` | At least one kit-managed file is `LOCAL` or `CONFLICT`, or a Git hook is `FOREIGN`. Nothing was overwritten; a human has to resolve it. A `CONFLICT` additionally stops every other write in that run; a `LOCAL` or `FOREIGN` on its own does not. |
 | `5` | `MISSING` | Genesis is not installed here, or the installation is incomplete. |
 | `4` | `UPDATE` | A safe kit update is available for at least one file, and nothing is drifted. |
 | `0` | `CURRENT` | The installation matches the current kit — or, without `--check`, the run applied everything successfully. |
@@ -832,6 +923,12 @@ keeping even after you stop using the working cycle.
    rm -rf .genesis .claude/skills/genesis-wrap-up .agents/skills/genesis-wrap-up
    ```
 
+   Then delete the Git hooks Genesis installed — only those whose second line
+   is `# Genesis kit source:` — from `$(git rev-parse --git-path hooks)`:
+   `post-checkout`, `post-merge`, `post-commit`, `pre-push`. The machine-wide
+   Claude Code entry (`genesis hook claude`) does nothing in a project without
+   `.genesis/bin/genesis-state`, so it can stay for other projects.
+
    Leave the rest of `.claude/` and `.agents/` alone — they may hold unrelated
    project settings, skills, or plugin configuration.
 4. Commit the result like any other project change.
@@ -909,7 +1006,7 @@ tests/run-tests.sh              # everything
 tests/run-tests.sh test_name    # one test
 ```
 
-Plain Bash, no dependencies beyond `git`. Each test builds its own throwaway
+Plain Bash, no dependencies beyond `git` (and `jq` for the Claude hook test). Each test builds its own throwaway
 kit repository and project repository under a temp directory and runs
 `bin/genesis` against them — no test ever reads or writes a real project.
 `tests/lib.sh` holds the fixture builders and assertions; `tests/run-tests.sh`
@@ -978,6 +1075,20 @@ never publishing as a side effect, what the closing report must contain, and
 the harness-friction step together with the steering boundary that keeps the
 decision with the user. The same tests guard that boundary in the other
 direction: none of it may migrate into the always-loaded core.
+
+**State check and hooks.** The check and the four hooks installed executable
+with `#`-comment provenance, updating and preserving local edits like any
+managed file; a foreign hook left untouched without blocking the run; a stale
+branch checkout warning with the catch-up command on its last line, while file
+checkouts, up-to-date branches and `GENESIS_QUIET` stay silent; commits and
+release pushes warning about uncommitted work while other pushes do not; every
+mode proven read-only against a stat-dirty index, staged and untracked files,
+and a remote that moved on without a fetch; the acceptance report separating
+reviewed from committed; a fingerprint that follows content rather than
+commits and ignores ignored files; the Claude hook finding the repository from
+`cd` and `git -C`, staying silent outside Genesis projects and for non-Git
+commands, and never failing; the registration report; and the wrap-up step
+that reports the repository's state from the check.
 
 **The suite itself.** Every defined `test_*` function must be registered in
 `ALL_TESTS`, and every name in `ALL_TESTS` must exist. A test that silently

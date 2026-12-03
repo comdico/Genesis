@@ -39,7 +39,14 @@ not just examples.
    pending. Never publish, deploy, or push as a side effect of this step.
 6. **Tell the user, in a few plain sentences:** what changed, what was
    verified and how, what remains open or unverified, and whether anything
-   was committed.
+   was committed. Report the repository's state from
+   `.genesis/bin/genesis-state`, run now, not from memory: whether the work
+   is committed — and in which commit — or exists only in the working tree,
+   and what else is uncommitted. When the work is submitted for acceptance,
+   run `.genesis/bin/genesis-state --against <commit>` with the commit it is
+   in (`HEAD` if it is not committed yet) and include its warnings and its
+   working-tree fingerprint: a later release compares that fingerprint to
+   tell whether what it releases is what was reviewed.
 7. **Say where the working method got in the way, if it did.** Where Genesis
    or this project's Genesis context materially slowed or misled this
    session — a pointer that led somewhere wrong, a declared command that does

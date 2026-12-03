@@ -1423,6 +1423,322 @@ test_core_states_the_project_map_contract() {
   done
 }
 
+
+# ---------------------------------------------------------------------------
+# repository state check and Git hooks
+# ---------------------------------------------------------------------------
+
+test_state_check_and_hooks_are_installed_executable() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" sha f
+  new_kit "$kit"
+  new_project "$proj"
+
+  run_genesis "$kit" "$proj" --check
+  assert_plan ".genesis/bin/genesis-state" MISSING
+  for f in post-checkout post-merge post-commit pre-push; do
+    assert_plan ".git/hooks/$f" MISSING
+  done
+  assert_file_absent "$proj/.genesis"
+  assert_file_absent "$proj/.git/hooks/post-checkout"
+
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  sha=$(full_sha "$kit")
+  for f in .genesis/bin/genesis-state .git/hooks/post-checkout .git/hooks/post-merge \
+           .git/hooks/post-commit .git/hooks/pre-push; do
+    assert_file_exists "$proj/$f"
+    [ -x "$proj/$f" ] || fail "installed file is not executable: $f"
+    assert_file_contains "$proj/$f" "# Genesis kit source: commit $sha, installed "
+    assert_file_lacks "$proj/$f" "GENESIS_SOURCE_PLACEHOLDER"
+  done
+
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_plan ".genesis/bin/genesis-state" CURRENT
+  assert_plan ".git/hooks/pre-push" CURRENT
+}
+
+test_script_stamp_supports_update_and_local_edit() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" script
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  script="$proj/.genesis/bin/genesis-state"
+
+  # A kit change to a pristine installed script is a safe update, and the
+  # update keeps it executable.
+  printf '# kit v2 note\n' >> "$kit/install/bin/genesis-state"
+  commit_all "$kit" "kit: change state check"
+  run_genesis "$kit" "$proj" --check
+  assert_rc 4
+  assert_plan ".genesis/bin/genesis-state" UPDATE
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  assert_file_contains "$script" "# kit v2 note"
+  assert_file_contains "$script" "# Genesis kit source: commit $(full_sha "$kit"), installed "
+  [ -x "$script" ] || fail "updated script lost its executable bit"
+
+  # A hand-edit with no kit change since is LOCAL: reported, never overwritten.
+  printf '# local tweak\n' >> "$script"
+  local before
+  before=$(digest "$script")
+  run_genesis "$kit" "$proj"
+  assert_rc 3
+  assert_plan ".genesis/bin/genesis-state" LOCAL
+  assert_unchanged "$script" "$before"
+}
+
+test_foreign_git_hook_is_left_untouched_without_blocking() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" hook before
+  new_kit "$kit"
+  new_project "$proj"
+  hook="$proj/.git/hooks/post-checkout"
+  printf '#!/bin/sh\necho "the project'"'"'s own hook"\n' > "$hook"
+  chmod +x "$hook"
+  before=$(digest "$hook")
+
+  run_genesis "$kit" "$proj"
+  assert_rc 3
+  assert_plan ".git/hooks/post-checkout" FOREIGN
+  assert_out_contains "Summary: DRIFT"
+  assert_unchanged "$hook" "$before"
+  # Not a CONFLICT: everything else still installed.
+  assert_file_exists "$proj/.genesis/GENESIS.md"
+  assert_file_exists "$proj/.genesis/bin/genesis-state"
+  assert_file_exists "$proj/.git/hooks/post-merge"
+  # Git's own samples are never mistaken for hooks.
+  assert_file_exists "$proj/.git/hooks/pre-push.sample"
+}
+
+test_checkout_of_a_stale_branch_warns() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  release_past_old_branch "$proj"
+
+  OUT=$(git -C "$proj" switch old 2>&1)
+  assert_out_contains "genesis: old does not contain released origin/main"
+  assert_out_contains "older versions of 1 file(s): routes.yaml"
+  # The actionable instruction is the last line, so `| tail -1` keeps it.
+  printf '%s\n' "$OUT" | tail -1 | grep -qF "git merge --ff-only origin/main" \
+    || fail "the catch-up command is not the last line" "$OUT"
+
+  # A file checkout changes no branch and says nothing.
+  OUT=$(git -C "$proj" checkout -- README.md 2>&1)
+  assert_out_lacks "genesis:"
+  # Up to date: nothing to say.
+  OUT=$(git -C "$proj" switch main 2>&1)
+  assert_out_lacks "genesis:"
+  # GENESIS_QUIET silences hooks (the release script's own merges).
+  OUT=$(GENESIS_QUIET=1 git -C "$proj" switch old 2>&1)
+  assert_out_lacks "genesis:"
+}
+
+test_commit_and_release_push_warn_about_uncommitted_work() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  printf 'changed\n' >> "$proj/README.md"
+  printf 'new\n' > "$proj/notes.txt"
+  printf 'x\n' > "$proj/other.txt"
+  git -C "$proj" add other.txt
+
+  OUT=$(git -C "$proj" commit -q -m "commit other" 2>&1)
+  assert_out_contains "2 uncommitted change(s) remain outside commit"
+  assert_out_contains "README.md"
+  assert_out_contains "notes.txt"
+
+  set +e
+  OUT=$(git -C "$proj" push origin main 2>&1); RC=$?
+  set -e
+  assert_rc 0
+  assert_out_contains "will not be released: README.md, notes.txt"
+
+  # Pushing any other branch is not a release.
+  OUT=$(git -C "$proj" push origin HEAD:refs/heads/feature 2>&1)
+  assert_out_lacks "will not be released"
+}
+
+test_state_check_is_read_only() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" other="$TEST_DIR/other" s
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  s="$proj/.genesis/bin/genesis-state"
+
+  # Uncommitted, staged, untracked, and a stat-dirty tracked file that a
+  # refreshing `git status` would rewrite the index for.
+  printf 'changed\n' >> "$proj/README.md"
+  printf 'staged\n' > "$proj/staged.txt"
+  git -C "$proj" add staged.txt
+  printf 'new\n' > "$proj/notes.txt"
+  touch "$proj/.gitignore"
+  git -C "$proj" stash list > /dev/null
+
+  # The remote moves on without this clone fetching.
+  git clone -q "$proj.origin.git" "$other"
+  git -C "$other" config user.email t@t.invalid
+  git -C "$other" config user.name t
+  printf 'elsewhere\n' > "$other/elsewhere.txt"
+  commit_all "$other" "pushed elsewhere"
+  git -C "$other" push -q origin main 2>/dev/null
+
+  snapshot() {
+    digest "$proj/.git/index"
+    git -C "$proj" for-each-ref --format='%(refname) %(objectname)'
+    git -C "$proj" stash list
+    GIT_OPTIONAL_LOCKS=0 git -C "$proj" status --porcelain
+  }
+  local before after
+  before=$(snapshot)
+
+  (cd "$proj" && "$s" >/dev/null && "$s" --against HEAD >/dev/null && "$s" --fingerprint >/dev/null \
+    && "$s" --hook post-checkout a b 1 >/dev/null && "$s" --hook session-start >/dev/null \
+    && "$s" --hook agent-git switch commit push >/dev/null \
+    && printf 'refs/heads/main a refs/heads/main b\n' | "$s" --hook pre-push origin url >/dev/null) \
+    || fail "a state-check mode failed"
+
+  after=$(snapshot)
+  [ "$before" = "$after" ] || fail "the state check changed repository state" \
+    "$(diff <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
+}
+
+test_acceptance_report_separates_reviewed_from_committed() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" s c
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  s="$proj/.genesis/bin/genesis-state"
+  git -C "$proj" switch -q -c phase/x 2>/dev/null
+  printf 'a\n' > "$proj/a.txt"
+  commit_all "$proj" "add a" 2>/dev/null
+  c=$(full_sha "$proj")
+
+  OUT=$(cd "$proj" && "$s" --against "$c")
+  assert_out_contains "matches $(short_sha "$proj") exactly"
+  assert_out_contains "Working-tree fingerprint:"
+
+  # The reviewed version of a committed file differs from the committed one.
+  printf 'a, edited after commit\n' > "$proj/a.txt"
+  # The working tree also serves something the commit does not contain.
+  printf 'u\n' > "$proj/unrelated.txt"
+  OUT=$(cd "$proj" && "$s" --against "$c")
+  assert_out_contains "the version reviewed is not the version committed"
+  assert_out_contains "    a.txt"
+  assert_out_contains "also serves changes that are not in"
+  assert_out_contains "    unrelated.txt"
+
+  git -C "$proj" checkout -q -- a.txt
+  rm "$proj/unrelated.txt"
+  printf 'd\n' > "$proj/d.txt"
+  commit_all "$proj" "add d after acceptance" 2>/dev/null
+  OUT=$(cd "$proj" && "$s" --against "$c")
+  assert_out_contains "1 commit(s) on this branch after the accepted commit"
+
+  git -C "$proj" switch -q main 2>/dev/null
+  OUT=$(cd "$proj" && "$s" --against "$c")
+  assert_out_contains "does not contain the accepted commit"
+}
+
+test_fingerprint_follows_content_not_commits() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" s fp0 fp1 fp2
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  s="$proj/.genesis/bin/genesis-state"
+  fp0=$(cd "$proj" && "$s" --fingerprint)
+
+  printf 'changed\n' >> "$proj/README.md"
+  printf 'new\n' > "$proj/notes.txt"
+  fp1=$(cd "$proj" && "$s" --fingerprint)
+  [ "$fp1" != "$fp0" ] || fail "fingerprint did not change with the working tree"
+
+  # Committing the same content does not change what is served.
+  commit_all "$proj" "commit the reviewed changes" 2>/dev/null
+  fp2=$(cd "$proj" && "$s" --fingerprint)
+  [ "$fp2" = "$fp1" ] || fail "fingerprint changed when unchanged content was committed ($fp1 -> $fp2)"
+
+  # Ignored files are not served content.
+  printf 'noise\n' > "$proj/debug.log"
+  [ "$(cd "$proj" && "$s" --fingerprint)" = "$fp2" ] || fail "an ignored file changed the fingerprint"
+}
+
+test_claude_hook_acts_only_in_genesis_repositories() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" plain="$TEST_DIR/plain" elsewhere="$TEST_DIR"
+  command -v jq >/dev/null 2>&1 || fail "jq is required by the Claude hook"
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  release_past_old_branch "$proj"
+  GENESIS_QUIET=1 git -C "$proj" switch -q old
+  new_project "$plain"
+
+  # The session starts outside the repository; the command names it.
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "cd $proj && git switch old 2>&1 | tail -4")"
+  assert_rc 0
+  printf '%s' "$OUT" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse"' >/dev/null \
+    || fail "hook output is not PostToolUse context" "$OUT"
+  assert_out_contains "old does not contain released origin/main"
+
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $proj merge --ff-only develop")"
+  assert_out_contains "does not contain released origin/main"
+
+  # Not a Git operation that changes what is served: silent.
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $proj status --short")"
+  assert_rc 0
+  [ -z "$OUT" ] || fail "hook spoke for git status" "$OUT"
+
+  # Outside a Genesis repository: silent.
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $plain switch -c x")"
+  [ -z "$OUT" ] || fail "hook spoke outside a Genesis repository" "$OUT"
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "ls -la")"
+  [ -z "$OUT" ] || fail "hook spoke for a non-Git command" "$OUT"
+  run_claude_hook "$(claude_event PostToolUse "$elsewhere" Edit "")"
+  [ -z "$OUT" ] || fail "hook spoke for a non-Bash tool" "$OUT"
+
+  # Session start: only inside a Genesis repository.
+  run_claude_hook "$(claude_event SessionStart "$elsewhere")"
+  [ -z "$OUT" ] || fail "session-start spoke outside a Genesis repository" "$OUT"
+  run_claude_hook "$(claude_event SessionStart "$proj")"
+  assert_out_contains "does not contain released origin/main"
+
+  # Never a gate, whatever arrives on stdin.
+  run_claude_hook "not json"
+  assert_rc 0
+}
+
+test_init_reports_claude_hook_registration() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj"
+  new_kit "$kit"
+  new_project "$proj"
+  export GENESIS_CLAUDE_SETTINGS="$TEST_DIR/settings.json"
+
+  printf '{}\n' > "$GENESIS_CLAUDE_SETTINGS"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  assert_out_contains "Claude Code"
+  assert_out_contains "not registered"
+
+  printf '{"hooks":{"PostToolUse":[{"hooks":[{"command":"genesis hook claude"}]}]}}\n' \
+    > "$GENESIS_CLAUDE_SETTINGS"
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_out_contains "registered in $GENESIS_CLAUDE_SETTINGS"
+}
+
+test_wrap_up_skill_reports_repository_state() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" skill
+  new_kit "$kit"
+  new_project "$proj"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  skill="$proj/.claude/skills/genesis-wrap-up/SKILL.md"
+  # The closing report states the repository's real state, from the check.
+  assert_text_matches "$skill" 'genesis-state' "that the report runs the state check"
+  assert_text_matches "$skill" 'only in the working tree' \
+    "that work existing only in the working tree is named as such"
+  assert_text_matches "$skill" 'in which commit' "that the report names the commit"
+  assert_text_matches "$skill" 'genesis-state --against' "that acceptance compares against the commit"
+  assert_text_matches "$skill" 'fingerprint' "that acceptance includes the working-tree fingerprint"
+}
+
 ALL_TESTS=(
   test_fresh_install_planning
   test_current_installation_is_noop
@@ -1510,6 +1826,17 @@ ALL_TESTS=(
   test_core_states_skill_authority_limits
 
   # The suite's own coverage
+  test_state_check_and_hooks_are_installed_executable
+  test_script_stamp_supports_update_and_local_edit
+  test_foreign_git_hook_is_left_untouched_without_blocking
+  test_checkout_of_a_stale_branch_warns
+  test_commit_and_release_push_warn_about_uncommitted_work
+  test_state_check_is_read_only
+  test_acceptance_report_separates_reviewed_from_committed
+  test_fingerprint_follows_content_not_commits
+  test_claude_hook_acts_only_in_genesis_repositories
+  test_init_reports_claude_hook_registration
+  test_wrap_up_skill_reports_repository_state
   test_every_defined_test_is_registered
 )
 

@@ -106,6 +106,52 @@ new_project() {
   commit_all "$dir" "project: initial"
 }
 
+# A fixture project with a bare "origin" whose default branch is main, Genesis
+# installed from kit $2, and the installed files committed and pushed, so the
+# working tree starts clean and origin/main is the released revision.
+new_released_project() {
+  local dir="$1" kit="$2" remote="$1.origin.git"
+  git -c init.defaultBranch=main init -q --bare "$remote"
+  new_project "$dir"
+  printf '*.log\n' > "$dir/.gitignore"
+  commit_all "$dir" "project: ignore logs"
+  git -C "$dir" remote add origin "$remote"
+  git -C "$dir" push -q origin main
+  git -C "$dir" remote set-head origin main >/dev/null
+  run_genesis "$kit" "$dir"
+  [ "$RC" = 0 ] || fail "genesis init failed in released fixture" "$OUT"
+  commit_all "$dir" "project: install Genesis" 2>/dev/null
+  git -C "$dir" push -q origin main 2>/dev/null
+}
+
+# Make a branch "old" at the current commit, then release one more commit on
+# main, leaving "old" one commit behind origin/main.
+release_past_old_branch() {
+  local dir="$1"
+  git -C "$dir" branch old
+  printf 'released\n' > "$dir/routes.yaml"
+  commit_all "$dir" "release routes" 2>/dev/null
+  git -C "$dir" push -q origin main 2>/dev/null
+}
+
+# A Claude Code hook event, as JSON on stdout.
+claude_event() {
+  local event="$1" cwd="$2" tool="${3:-}" command="${4:-}"
+  jq -n --arg e "$event" --arg c "$cwd" --arg t "$tool" --arg cmd "$command" \
+    'if $e == "SessionStart"
+     then {hook_event_name: $e, cwd: $c, source: "startup"}
+     else {hook_event_name: $e, cwd: $c, tool_name: $t, tool_input: {command: $cmd}}
+     end'
+}
+
+# run_claude_hook <json> -> sets OUT and RC.
+run_claude_hook() {
+  set +e
+  OUT=$(printf '%s' "$1" | "$GENESIS_BIN" hook claude 2>&1)
+  RC=$?
+  set -e
+}
+
 # ---------------------------------------------------------------------------
 # fixtures: project links
 #
