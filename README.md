@@ -292,6 +292,7 @@ overrides it, and without one the release comparisons are skipped.
 .genesis/bin/genesis-state                    # branch, uncommitted work, vs released
 .genesis/bin/genesis-state --against <commit> # acceptance report
 .genesis/bin/genesis-state --fingerprint      # working-tree fingerprint only
+.genesis/bin/genesis-state --fingerprint <commit> # a commit's fingerprint
 ```
 
 `--against <commit>` compares the working tree — what was reviewed, wherever
@@ -300,10 +301,21 @@ the commit changes whose working-tree version differs (the version reviewed
 is not the version committed), other changes the working tree serves that the
 commit does not contain, commits added after it, and whether `HEAD` contains
 it at all. It ends with a **working-tree fingerprint**: a hash of exactly what
-the working tree serves, independent of where the line between committed and
-uncommitted falls, so committing reviewed changes does not change it. A
-release script can compare it to tell whether what it releases is what was
-reviewed. Nothing is stored; the fingerprint travels in the acceptance report.
+the working tree serves — every file's path, content and Git mode, so the
+executable bit counts — independent of where the line between committed and
+uncommitted falls, so committing reviewed changes does not change it: a commit
+holding exactly that content has the same fingerprint
+(`--fingerprint <commit>`).
+
+Matching the working tree and being committed are different facts, and the
+report states both: whether the working tree is what was reviewed (the
+fingerprint), and whether the commit holds that content (`Committed content:
+… holds exactly the reviewed content`, or a `WARNING` that it does not). A
+release script compares the fingerprint with the working tree, to tell whether
+it changed since review, and with the commit it releases, to tell whether the
+release holds what was reviewed; reviewed changes that were never committed
+are not released, however well the working tree matches. Nothing is stored;
+the fingerprint travels in the acceptance report.
 
 The hooks warn when:
 
@@ -320,14 +332,18 @@ none in its tree, so checking it out removes the project's copy — on exactly
 the stale branches the warnings exist for. The hooks then fall back to the
 installed `genesis` command (on `PATH`, else `$HOME/.local/bin/genesis`), whose
 `genesis hook git <event>` runs the kit's own copy from `GENESIS_KIT_HOME`.
-With neither the command nor the kit available they print nothing, and the
-Git command is unaffected either way.
+With neither the command nor the kit available they say so —
+`genesis: the state check is unavailable …; branch state was not checked` —
+where the check would have spoken, rather than staying silent as if the branch
+were fine. The Git command is unaffected either way.
 
 Git does not version its hooks directory, so the hooks are installed per
 clone (the path comes from `git rev-parse --git-path hooks`, which respects
 `core.hooksPath`). A hook Genesis did not install is never overwritten: it is
-reported `FOREIGN`, left byte-for-byte as it was, and does not stop the rest
-of the run. Git's `.sample` files are ignored.
+reported `FOREIGN` and left byte-for-byte as it was. That is the intended
+outcome, not drift: it does not stop the run or change the exit code. Every
+run lists such hooks under `Preserved:`, because the Genesis warning for that
+event is not active in that clone. Git's `.sample` files are ignored.
 
 ### Claude Code hooks
 
@@ -362,8 +378,8 @@ Add those entries alongside any hooks already there; they replace nothing.
 - at session start, does the same for the session's own directory;
 - does nothing at all outside a Genesis project — one whose Git hooks carry
   the Genesis stamp, which no checkout removes, or whose working tree has the
-  state check — prints nothing when there is nothing to say, and always
-  exits 0.
+  state check — prints nothing when there is nothing to say, says so when a
+  Genesis project's state check cannot be found anywhere, and always exits 0.
 
 Its warnings arrive as context the agent cannot pipe away, which the Git hooks'
 printed output can be (`> /dev/null`). `genesis init` reports, for information
@@ -479,7 +495,7 @@ are in different states, the highest-precedence one wins, in this order:
 | Exit | State | Meaning |
 |---|---|---|
 | `6` | `BLOCKED` | The kit's managed sources are uncommitted or unversioned. Nothing can be installed from it until that is fixed, and nothing is written. |
-| `3` | `DRIFT` | At least one kit-managed file is `LOCAL` or `CONFLICT`, or a Git hook is `FOREIGN`. Nothing was overwritten; a human has to resolve it. A `CONFLICT` additionally stops every other write in that run; a `LOCAL` or `FOREIGN` on its own does not. |
+| `3` | `DRIFT` | At least one kit-managed file is `LOCAL` or `CONFLICT`. Nothing was overwritten; a human has to resolve it. A `CONFLICT` additionally stops every other write in that run; a `LOCAL` on its own does not. A `FOREIGN` hook is not drift: it is listed under `Preserved:` and leaves the exit code alone. |
 | `5` | `MISSING` | Genesis is not installed here, or the installation is incomplete. |
 | `4` | `UPDATE` | A safe kit update is available for at least one file, and nothing is drifted. |
 | `0` | `CURRENT` | The installation matches the current kit — or, without `--check`, the run applied everything successfully. |
@@ -1090,17 +1106,21 @@ direction: none of it may migrate into the always-loaded core.
 
 **State check and hooks.** The check and the four hooks installed executable
 with `#`-comment provenance, updating and preserving local edits like any
-managed file; a foreign hook left untouched without blocking the run; a stale
+managed file; a foreign hook preserved byte for byte, listed as preserved, and
+not reported as drift; a stale
 branch checkout warning with the catch-up command on its last line, while file
 checkouts, up-to-date branches and `GENESIS_QUIET` stay silent; the same
 warning, from both the Git hooks and the Claude hook, on a branch from before
 Genesis was installed, through the `genesis` command on `PATH` or in
-`$HOME/.local/bin`, and silence with neither; commits and
+`$HOME/.local/bin`, and a named "state check is unavailable" limitation with
+neither; commits and
 release pushes warning about uncommitted work while other pushes do not; every
 mode proven read-only against a stat-dirty index, staged and untracked files,
 and a remote that moved on without a fetch; the acceptance report separating
-reviewed from committed; a fingerprint that follows content rather than
-commits and ignores ignored files; the Claude hook finding the repository from
+reviewed from committed, including a working tree that matches review while
+the commit lacks it; a fingerprint that follows content rather than commits,
+counts the executable bit, equals the fingerprint of a commit holding the same
+content, and ignores ignored files; the Claude hook finding the repository from
 `cd` and `git -C`, staying silent outside Genesis projects and for non-Git
 commands, and never failing; the registration report; and the wrap-up step
 that reports the repository's state from the check.

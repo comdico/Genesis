@@ -1498,10 +1498,25 @@ test_foreign_git_hook_is_left_untouched_without_blocking() {
   chmod +x "$hook"
   before=$(digest "$hook")
 
-  run_genesis "$kit" "$proj"
-  assert_rc 3
+  # Preserving a project's own hook is the intended outcome, not drift: the
+  # run succeeds, and the coverage it costs is named.
+  run_genesis "$kit" "$proj" --check
+  assert_rc 5
   assert_plan ".git/hooks/post-checkout" FOREIGN
-  assert_out_contains "Summary: DRIFT"
+  assert_out_contains "Preserved: 1 existing Git hook(s) Genesis did not install: .git/hooks/post-checkout"
+  run_genesis "$kit" "$proj"
+  assert_rc 0
+  assert_plan ".git/hooks/post-checkout" FOREIGN
+  assert_out_contains "Summary: CURRENT"
+  assert_out_lacks "DRIFT"
+  assert_out_contains "Preserved: 1 existing Git hook(s) Genesis did not install: .git/hooks/post-checkout"
+  assert_out_contains "Their Genesis warnings are not"
+  assert_unchanged "$hook" "$before"
+  [ -x "$hook" ] || fail "the preserved hook lost its executable bit"
+  run_genesis "$kit" "$proj" --check
+  assert_rc 0
+  assert_out_contains "Summary: CURRENT"
+  assert_out_contains "Preserved: 1 existing Git hook(s)"
   assert_unchanged "$hook" "$before"
   # Not a CONFLICT: everything else still installed.
   assert_file_exists "$proj/.genesis/GENESIS.md"
@@ -1578,25 +1593,38 @@ test_checkout_of_a_branch_from_before_genesis_still_warns() {
   set -e
   assert_rc 0
 
-  # No genesis command anywhere: silent, and the Git command is unaffected.
+  # No genesis command anywhere: the hook says the check could not run, and
+  # the Git command is unaffected.
   set +e
   OUT=$(HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" switch main 2>&1 && \
         HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" switch pre 2>&1); RC=$?
   set -e
   assert_rc 0
-  assert_out_lacks "genesis:"
+  assert_out_contains "genesis: the state check is unavailable"
+  assert_out_contains "branch state was not checked"
   set +e
   OUT=$(HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" push -q origin pre 2>&1); RC=$?
   set -e
   assert_rc 0
+  assert_out_contains "genesis: the state check is unavailable"
+  OUT=$(GENESIS_QUIET=1 HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" switch main 2>&1)
+  assert_out_lacks "genesis:"
+  OUT=$(HOME="$TEST_DIR/nohome" PATH="$bare" git -C "$proj" checkout -- README.md 2>&1)
+  assert_out_lacks "genesis:"
 
-  # Nor does the kit's copy go missing silently into an error: no kit, no output.
+  # The genesis command but no kit: named as unavailable, never an error.
   set +e
-  OUT=$(GENESIS_KIT_HOME="$TEST_DIR/no-kit" PATH="$bin:$bare" git -C "$proj" switch main 2>&1 && \
+  OUT=$(GENESIS_KIT_HOME="$TEST_DIR/no-kit" PATH="$bin:$bare" git -C "$proj" switch -q main 2>&1 && \
         GENESIS_KIT_HOME="$TEST_DIR/no-kit" PATH="$bin:$bare" git -C "$proj" switch pre 2>&1); RC=$?
   set -e
   assert_rc 0
-  assert_out_lacks "genesis:"
+  assert_out_contains "the state check is unavailable"
+  assert_out_contains "no Genesis kit at $TEST_DIR/no-kit"
+  set +e
+  OUT=$(GENESIS_KIT_HOME="$TEST_DIR/no-kit" PATH="$bin:$bare" git -C "$proj" push -q origin pre 2>&1); RC=$?
+  set -e
+  assert_rc 0
+  assert_out_contains "the state check is unavailable"
 }
 
 test_claude_hook_warns_on_a_branch_from_before_genesis() {
@@ -1625,10 +1653,14 @@ test_claude_hook_warns_on_a_branch_from_before_genesis() {
   run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $plain switch -c x")"
   [ -z "$OUT" ] || fail "hook spoke in a repository without Genesis hooks" "$OUT"
 
-  # No kit to fall back on: silent, never an error.
+  # No kit to fall back on: the limitation is named, never an error.
   GENESIS_KIT_HOME="$TEST_DIR/no-kit" run_claude_hook "$(claude_event PostToolUse "$elsewhere" Bash "git -C $proj switch pre")"
   assert_rc 0
-  [ -z "$OUT" ] || fail "hook spoke without a state check to run" "$OUT"
+  printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | test("state check is unavailable")' >/dev/null \
+    || fail "the missing state check was not reported" "$OUT"
+  GENESIS_KIT_HOME="$TEST_DIR/no-kit" run_claude_hook "$(claude_event SessionStart "$proj")"
+  assert_rc 0
+  assert_out_contains "branch state was not checked"
 }
 
 test_commit_and_release_push_warn_about_uncommitted_work() {
@@ -1689,6 +1721,7 @@ test_state_check_is_read_only() {
   before=$(snapshot)
 
   (cd "$proj" && "$s" >/dev/null && "$s" --against HEAD >/dev/null && "$s" --fingerprint >/dev/null \
+    && "$s" --fingerprint HEAD >/dev/null \
     && "$s" --hook post-checkout a b 1 >/dev/null && "$s" --hook session-start >/dev/null \
     && "$s" --hook agent-git switch commit push >/dev/null \
     && printf 'refs/heads/main a refs/heads/main b\n' | "$s" --hook pre-push origin url >/dev/null) \
@@ -1712,6 +1745,7 @@ test_acceptance_report_separates_reviewed_from_committed() {
   OUT=$(cd "$proj" && "$s" --against "$c")
   assert_out_contains "matches $(short_sha "$proj") exactly"
   assert_out_contains "Working-tree fingerprint:"
+  assert_out_contains "holds exactly the reviewed content"
 
   # The reviewed version of a committed file differs from the committed one.
   printf 'a, edited after commit\n' > "$proj/a.txt"
@@ -1722,6 +1756,9 @@ test_acceptance_report_separates_reviewed_from_committed() {
   assert_out_contains "    a.txt"
   assert_out_contains "also serves changes that are not in"
   assert_out_contains "    unrelated.txt"
+  # A working tree that matches what was reviewed is not a commit that holds it.
+  assert_out_contains "does not hold the reviewed content"
+  assert_out_lacks "holds exactly the reviewed content"
 
   git -C "$proj" checkout -q -- a.txt
   rm "$proj/unrelated.txt"
@@ -1755,6 +1792,43 @@ test_fingerprint_follows_content_not_commits() {
   # Ignored files are not served content.
   printf 'noise\n' > "$proj/debug.log"
   [ "$(cd "$proj" && "$s" --fingerprint)" = "$fp2" ] || fail "an ignored file changed the fingerprint"
+
+  # A commit's fingerprint is its content's: equal to the working tree that
+  # committing it would serve.
+  [ "$(cd "$proj" && "$s" --fingerprint HEAD)" = "$fp2" ] || fail "commit and working-tree fingerprints disagree"
+  [ "$(cd "$proj" && "$s" --fingerprint HEAD~1)" = "$fp0" ] || fail "an older commit's fingerprint is not its content's"
+}
+
+test_fingerprint_includes_the_executable_bit() {
+  local kit="$TEST_DIR/kit" proj="$TEST_DIR/proj" s fp0 fpx fpc
+  new_kit "$kit"
+  new_released_project "$proj" "$kit"
+  s="$proj/.genesis/bin/genesis-state"
+  printf '#!/bin/sh\n' > "$proj/run.sh"
+  commit_all "$proj" "add run.sh" 2>/dev/null
+  fp0=$(cd "$proj" && "$s" --fingerprint)
+
+  # The same bytes with Git's executable bit set are different served content.
+  chmod +x "$proj/run.sh"
+  fpx=$(cd "$proj" && "$s" --fingerprint)
+  [ "$fpx" != "$fp0" ] || fail "an executable-bit change did not change the fingerprint"
+  OUT=$(cd "$proj" && "$s" --against HEAD)
+  assert_out_contains "    run.sh"
+  assert_out_contains "does not hold the reviewed content"
+
+  # Committing it gives the commit the reviewed fingerprint.
+  git -C "$proj" add run.sh
+  git -C "$proj" commit -q -m "make run.sh executable"
+  fpc=$(cd "$proj" && "$s" --fingerprint HEAD)
+  [ "$fpc" = "$fpx" ] || fail "the committed mode change does not match the reviewed one ($fpx -> $fpc)"
+  [ "$(cd "$proj" && "$s" --fingerprint)" = "$fpx" ] || fail "the clean working tree's fingerprint moved"
+
+  # A new executable file: as reviewed, then as committed.
+  printf 'x\n' > "$proj/tool"; chmod +x "$proj/tool"
+  fpx=$(cd "$proj" && "$s" --fingerprint)
+  git -C "$proj" add tool
+  git -C "$proj" commit -q -m "add tool"
+  [ "$(cd "$proj" && "$s" --fingerprint HEAD)" = "$fpx" ] || fail "a new executable file's committed fingerprint differs"
 }
 
 test_claude_hook_acts_only_in_genesis_repositories() {
@@ -1933,6 +2007,7 @@ ALL_TESTS=(
   test_state_check_and_hooks_are_installed_executable
   test_script_stamp_supports_update_and_local_edit
   test_foreign_git_hook_is_left_untouched_without_blocking
+  test_fingerprint_includes_the_executable_bit
   test_checkout_of_a_stale_branch_warns
   test_checkout_of_a_branch_from_before_genesis_still_warns
   test_claude_hook_warns_on_a_branch_from_before_genesis

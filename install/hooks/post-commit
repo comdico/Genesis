@@ -6,10 +6,14 @@
 # always exits 0 and never changes the outcome of the Git command.
 #
 # A branch from before the project committed the state check has none in its
-# working tree; the installed genesis command then runs the kit's copy.
+# working tree; the installed genesis command then runs the kit's copy. With
+# neither, it says the check could not run rather than staying silent.
 s="$(git rev-parse --show-toplevel 2>/dev/null)/.genesis/bin/genesis-state"
 g=$(command -v genesis 2>/dev/null) || g="$HOME/.local/bin/genesis"
 if [ -x "$s" ]; then "$s" --hook post-commit "$@" >&2
 elif [ -x "$g" ]; then "$g" hook git post-commit "$@" >&2
+else
+  [ "${GENESIS_QUIET:-}" != 1 ] && \
+    echo "genesis: the state check is unavailable (no .genesis/bin/genesis-state in the working tree, and no genesis command); branch state was not checked." >&2
 fi
 exit 0

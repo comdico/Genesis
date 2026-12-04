@@ -91,8 +91,10 @@ Per-file states:
   BLOCKED    The kit's own managed source is uncommitted or unversioned, so
              no honest provenance can be recorded. Nothing is written.
   FOREIGN    Git hooks only: a hook Genesis did not install already exists.
-             Left untouched, and it does not stop the rest of the run; that
-             Genesis warning is simply not active in this clone.
+             Preserved byte for byte, and not drift: it does not stop the
+             run or change the exit code. Each run lists it under
+             "Preserved", because that Genesis warning is not active in
+             this clone — a coverage limitation, not an installation fault.
 
   .genesis/PROJECT.md is project-owned, so it is CURRENT whenever it exists.
   Where the kit's authoring prompts are still present in it, how many is
@@ -145,7 +147,7 @@ Provenance:
 
 Exit codes (highest-precedence state wins, in this order):
   6  BLOCKED  — kit source unusable; commit the kit before installing
-  3  DRIFT    — at least one LOCAL, CONFLICT or FOREIGN file; nothing overwritten
+  3  DRIFT    — at least one LOCAL or CONFLICT file; nothing overwritten
   5  MISSING  — Genesis is not installed here, or the install is incomplete
   4  UPDATE   — a safe kit update is available
   0  CURRENT  — installation matches the current kit (or the run succeeded)
@@ -206,6 +208,13 @@ state_check_for() {
   fi
 }
 
+# What the hooks say in a Genesis project whose state check cannot be found:
+# a warning-only check that cannot run must not look like a clean result.
+state_check_unavailable() {
+  printf 'genesis: %s: the state check is unavailable (no .genesis/bin/genesis-state in the working tree, and no Genesis kit at %s); branch state was not checked.\n' \
+    "$(basename "$1")" "$KIT_HOME"
+}
+
 GIT_OPS_RE='switch|checkout|merge|pull|rebase|reset|stash|commit|push'
 
 # The Git operations a shell command runs, space separated.
@@ -248,8 +257,11 @@ claude_hook() {
   case "$event" in
     SessionStart)
       root=$(genesis_root "$cwd") || return 0
-      check=$(state_check_for "$root") || return 0
-      out=$(cd "$root" && "$check" --hook session-start 2>/dev/null) || out=""
+      if check=$(state_check_for "$root"); then
+        out=$(cd "$root" && "$check" --hook session-start 2>/dev/null) || out=""
+      else
+        out=$(state_check_unavailable "$root")
+      fi
       ;;
     PostToolUse)
       tool=$(printf '%s' "$input" | jq -r '.tool_name // empty' 2>/dev/null) || return 0
@@ -265,9 +277,12 @@ claude_hook() {
         if printf '%s\n' "$roots" | grep -qxF -- "$root"; then continue; fi
         roots="$roots
 $root"
-        # shellcheck disable=SC2086 # ops is a word list by construction
-        check=$(state_check_for "$root") || continue
-        msg=$(cd "$root" && "$check" --hook agent-git $ops 2>/dev/null) || msg=""
+        if check=$(state_check_for "$root"); then
+          # shellcheck disable=SC2086 # ops is a word list by construction
+          msg=$(cd "$root" && "$check" --hook agent-git $ops 2>/dev/null) || msg=""
+        else
+          msg=$(state_check_unavailable "$root")
+        fi
         if [ -n "$msg" ]; then
           out="$out${out:+
 }$msg"
@@ -285,14 +300,19 @@ EOF
 
 # genesis hook git <event> [args]: what an installed Git hook runs when the
 # working tree has no state check of its own. Output goes to stderr, as Git
-# hooks' does; pre-push's stdin is passed through, or drained.
+# hooks' does; pre-push's stdin is passed through, or drained. With no state
+# check anywhere it says so — where the check would have spoken: not for a
+# file checkout, and not under GENESIS_QUIET.
 git_hook() {
   local root check
   if root=$(genesis_root "$PWD") && check=$(state_check_for "$root"); then
     (cd "$root" && "$check" --hook "$@") >&2
-  elif [ "${1:-}" = pre-push ]; then
-    cat >/dev/null 2>&1
+    return 0
   fi
+  [ "${1:-}" = pre-push ] && cat >/dev/null 2>&1
+  [ -n "${root:-}" ] && [ "${GENESIS_QUIET:-}" != 1 ] || return 0
+  [ "${1:-}" = post-checkout ] && [ "${4:-0}" != 1 ] && return 0
+  state_check_unavailable "$root" >&2
 }
 
 if [ "${1:-}" = hook ]; then
@@ -1149,7 +1169,7 @@ hook_label() { printf '%s/%s\n' "${HOOKS_DIR#"$TARGET_ROOT"/}" "$1"; }
 plan_hook_file() {
   local dest="$1" src="$2"
   if [ -f "$dest" ] && ! grep -q '^# Genesis kit source:' "$dest"; then
-    printf 'FOREIGN|an existing hook Genesis did not install — left untouched; this warning is not active here\n'
+    printf 'FOREIGN|an existing hook Genesis did not install — preserved; this warning is not active here\n'
     return 0
   fi
   plan_managed_file "$dest" "$src"
@@ -1214,13 +1234,29 @@ report_agent_hooks() {
 }
 report_agent_hooks
 
+# Hooks preserved as FOREIGN are listed in every run and never affect the exit
+# code: keeping a project's own hook is the intended outcome, but it leaves
+# that Genesis warning inactive, and the summary must not hide that.
+report_preserved_hooks() {
+  local i n=0 list=""
+  for i in "${!PLAN_LABELS[@]}"; do
+    if [ "${PLAN_STATES[$i]}" = FOREIGN ]; then
+      n=$((n + 1)); list="$list${list:+, }${PLAN_LABELS[$i]}"
+    fi
+  done
+  [ "$n" -gt 0 ] || return 0
+  info "Preserved: $n existing Git hook(s) Genesis did not install: $list"
+  info "  Kept as they are, by design, not drift. Their Genesis warnings are not"
+  info "  active in this clone."
+}
+
 # Highest-precedence state wins: a blocked kit source has to be fixed before
 # anything else can be judged; drift is the thing a human must resolve; a
 # missing install is more fundamental than an available update.
 summarize() {
   if has_state BLOCKED; then
     printf 'BLOCKED|kit source unusable; nothing can be installed or updated from it|%s\n' "$EXIT_KIT_UNUSABLE"
-  elif has_state CONFLICT || has_state LOCAL || has_state FOREIGN; then
+  elif has_state CONFLICT || has_state LOCAL; then
     printf 'DRIFT|kit-managed files were left untouched; review them by hand|%s\n' "$EXIT_DRIFT"
   elif has_state MISSING; then
     printf 'MISSING|Genesis is not installed here, or the installation is incomplete|%s\n' "$EXIT_MISSING"
@@ -1236,6 +1272,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   SUMMARY_STATE="${SUMMARY%%|*}"
   SUMMARY_REST="${SUMMARY#*|}"
   info "Summary: $SUMMARY_STATE — ${SUMMARY_REST%|*}"
+  report_preserved_hooks
   info "(--check: no files written)"
   exit "${SUMMARY##*|}"
 fi
@@ -1376,12 +1413,14 @@ info "       codex  — reads AGENTS.md, whose block directs it to read both."
 # CONFLICT is already handled by the transaction gate above and cannot reach
 # here; it stays in the condition so that removing that gate can never make a
 # drifted installation report CURRENT.
-if has_state LOCAL || has_state CONFLICT || has_state FOREIGN; then
+if has_state LOCAL || has_state CONFLICT; then
   info ""
   info "Summary: DRIFT — a kit-managed file was left untouched; review it by hand."
+  report_preserved_hooks
   exit "$EXIT_DRIFT"
 fi
 
 info ""
 info "Summary: CURRENT — installation matches the current kit."
+report_preserved_hooks
 exit "$EXIT_CURRENT"

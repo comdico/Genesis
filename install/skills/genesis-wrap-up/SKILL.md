@@ -44,9 +44,12 @@ not just examples.
    is committed — and in which commit — or exists only in the working tree,
    and what else is uncommitted. When the work is submitted for acceptance,
    run `.genesis/bin/genesis-state --against <commit>` with the commit it is
-   in (`HEAD` if it is not committed yet) and include its warnings and its
-   working-tree fingerprint: a later release compares that fingerprint to
-   tell whether what it releases is what was reviewed.
+   in (`HEAD` if it is not committed yet) and include its warnings, its
+   working-tree fingerprint, and whether that commit holds the reviewed
+   content. A later release compares the fingerprint with the working tree,
+   to tell whether it changed since review, and with the commit it releases,
+   to tell whether the release holds what was reviewed: reviewed changes that
+   are not committed are not released, whatever the working tree shows.
 7. **Say where the working method got in the way, if it did.** Where Genesis
    or this project's Genesis context materially slowed or misled this
    session — a pointer that led somewhere wrong, a declared command that does

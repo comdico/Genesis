@@ -10,7 +10,10 @@
 #                                       tree (what was reviewed) relates to
 #                                       the commit submitted for acceptance,
 #                                       plus the working-tree fingerprint
-#   genesis-state --fingerprint         print the working-tree fingerprint
+#   genesis-state --fingerprint [<commit>]
+#                                       print the working-tree fingerprint, or
+#                                       a commit's: equal fingerprints mean the
+#                                       same files, content and modes
 #   genesis-state --hook <event> [...]  short warnings for Git and agent hooks
 #
 #   --release-ref <ref>   the released revision (default: origin/HEAD's target,
@@ -37,10 +40,11 @@ LIMIT=8
 
 die() { printf 'genesis-state: %s\n' "$1" >&2; exit 1; }
 
-usage() { sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,27p' "$0" | sed 's/^# \{0,1\}//'; }
 
 MODE=report
 AGAINST=""
+FP_COMMIT=""
 HOOK_EVENT=""
 RELEASE_REF=""
 HOOK_ARGS=()
@@ -48,7 +52,9 @@ HOOK_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --against) shift; [ $# -gt 0 ] || die "--against needs a commit"; MODE=against; AGAINST="$1" ;;
-    --fingerprint) MODE=fingerprint ;;
+    --fingerprint)
+      MODE=fingerprint
+      if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then shift; FP_COMMIT="$1"; fi ;;
     --release-ref) shift; [ $# -gt 0 ] || die "--release-ref needs a ref"; RELEASE_REF="$1" ;;
     --hook)
       shift; [ $# -gt 0 ] || die "--hook needs an event"
@@ -138,39 +144,63 @@ status_of() {
   else printf 'D'; fi
 }
 
+# Git's own view of each file: "<path><TAB><mode> <blob>", one line per file,
+# for every file in commit $1.
+tree_entries() {
+  git ls-tree -r --full-tree "$1" | awk -F'\t' '{ split($1, a, " "); print $2 "\t" a[1] " " a[3] }'
+}
+
+FILEMODE=$(git config --type=bool core.fileMode 2>/dev/null || echo true)
+
+# "<mode> <blob>" for working-tree path $1, exactly as `git add` would record
+# it: the executable bit and symbolic links count, as they do in a commit.
+wt_entry() {
+  local p="$1" mode
+  if [ -L "$p" ]; then
+    printf '120000 %s\n' "$(printf '%s' "$(readlink "./$p")" | git hash-object --stdin)"
+    return 0
+  fi
+  if [ "$FILEMODE" = true ]; then
+    if [ -x "$p" ]; then mode=100755; else mode=100644; fi
+  else
+    # Git ignores the executable bit here and keeps the mode it has.
+    mode=$(git ls-files -s -- "./$p" 2>/dev/null | awk '{ print $1; exit }')
+    mode="${mode:-100644}"
+  fi
+  printf '%s %s\n' "$mode" "$(git hash-object -- "$p")"
+}
+
 # The working tree as served, independent of where the line between committed
-# and uncommitted falls: HEAD's tree with every uncommitted change applied.
-# Hashes content the way Git would store it, writing nothing.
+# and uncommitted falls: HEAD's files with every uncommitted change applied,
+# hashed the way Git would store them, writing nothing. A commit with the same
+# files, content and modes has the same fingerprint (fingerprint_of).
 fingerprint() {
-  local f="$TMP/fp"
-  git ls-tree -r --full-tree HEAD \
+  local f="$TMP/fp" p
+  tree_entries HEAD \
     | awk -F'\t' -v skipf="$TMP/uncommitted" '
         BEGIN { while ((getline l < skipf) > 0) skip[l] = 1 }
-        !($2 in skip) { split($1, a, " "); print $2 "\t" a[3] }' > "$f"
-  : > "$TMP/present"
+        !($1 in skip)' > "$f"
   while IFS= read -r p; do
-    if [ -f "$p" ] || [ -L "$p" ]; then printf '%s\n' "$p" >> "$TMP/present"; fi
+    if [ -f "$p" ] || [ -L "$p" ]; then printf '%s\t%s\n' "$p" "$(wt_entry "$p")" >> "$f"; fi
   done < "$TMP/uncommitted"
-  if [ -s "$TMP/present" ]; then
-    git hash-object --stdin-paths < "$TMP/present" > "$TMP/hashes"
-    paste "$TMP/present" "$TMP/hashes" >> "$f"
-  fi
   sort "$f" | shasum -a 256 | cut -c1-12
 }
 
-# Files whose working-tree content differs from commit $1, sorted, on stdout.
-# Committed differences come from a tree-to-tree diff; for uncommitted files
-# the working-tree content is hashed and compared with the commit's blob.
+fingerprint_of() { tree_entries "$1" | sort | shasum -a 256 | cut -c1-12; }
+
+# Files whose working-tree content or mode differs from commit $1, sorted, on
+# stdout. Committed differences come from a tree-to-tree diff; each
+# uncommitted file is compared with the commit's entry for it.
 differs_from() {
-  local c="$1" p wt cb
+  local c="$1" p ce
   git diff --name-only --no-renames HEAD "$c" -- | sort -u > "$TMP/df-tree"
   comm -23 "$TMP/df-tree" "$TMP/uncommitted"
+  tree_entries "$c" > "$TMP/df-entries"
   while IFS= read -r p; do
-    cb=$(git rev-parse -q --verify "$c:$p" 2>/dev/null) || cb=""
+    ce=$(P="$p" awk -F'\t' '$1 == ENVIRON["P"] { print $2; exit }' "$TMP/df-entries")
     if [ -f "$p" ] || [ -L "$p" ]; then
-      wt=$(git hash-object -- "$p")
-      [ "$wt" = "$cb" ] || printf '%s\n' "$p"
-    elif [ -n "$cb" ]; then
+      [ "$(wt_entry "$p")" = "$ce" ] || printf '%s\n' "$p"
+    elif [ -n "$ce" ]; then
       printf '%s\n' "$p"
     fi
   done < "$TMP/uncommitted"
@@ -274,7 +304,12 @@ fi
 # ---------------------------------------------------------------------------
 
 if [ "$MODE" = fingerprint ]; then
-  fingerprint
+  if [ -n "$FP_COMMIT" ]; then
+    c=$(git rev-parse --verify -q "$FP_COMMIT^{commit}") || die "'$FP_COMMIT' is not a commit"
+    fingerprint_of "$c"
+  else
+    fingerprint
+  fi
   exit 0
 fi
 
@@ -373,6 +408,16 @@ else
     block_list "$TMP/notinc" '    '
   fi
 fi
-printf '  Working-tree fingerprint: %s\n' "$(fingerprint)"
-printf '    (identifies exactly what the working tree serves; a release compares it)\n'
+WT_FP=$(fingerprint)
+C_FP=$(fingerprint_of "$C")
+printf '  Working-tree fingerprint: %s\n' "$WT_FP"
+printf '    (exactly what the working tree serves: the content reviewed)\n'
+# Matching the working tree says nothing about what a release holds: only the
+# commit's own content is released.
+if [ "$WT_FP" = "$C_FP" ]; then
+  printf '  Committed content: %s holds exactly the reviewed content (same fingerprint)\n' "$C_SHORT"
+else
+  printf '  WARNING: %s does not hold the reviewed content (its fingerprint is %s, not %s):\n' "$C_SHORT" "$C_FP" "$WT_FP"
+  printf '           a release of %s leaves out the working-tree differences listed above\n' "$C_SHORT"
+fi
 exit 0
