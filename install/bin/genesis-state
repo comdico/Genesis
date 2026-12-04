@@ -6,10 +6,10 @@
 #   genesis-state                       report branch, uncommitted work, and
 #                                       how the working tree relates to the
 #                                       released revision
-#   genesis-state --against <commit>    acceptance report: how the working
-#                                       tree (what was reviewed) relates to
-#                                       the commit submitted for acceptance,
-#                                       plus the working-tree fingerprint
+#   genesis-state --against <commit>    acceptance report: how the current
+#                                       working tree relates to the commit
+#                                       submitted for acceptance, plus the
+#                                       working-tree fingerprint
 #   genesis-state --fingerprint [<commit>]
 #                                       print the working-tree fingerprint, or
 #                                       a commit's: equal fingerprints mean the
@@ -400,7 +400,7 @@ if [ ! -s "$TMP/vsc-all" ]; then
 else
   if [ -s "$TMP/overlap" ]; then
     printf '  WARNING: the working tree differs from %s in files the commit changes;\n' "$C_SHORT"
-    printf '           the version reviewed is not the version committed:\n'
+    printf '           the working-tree version is not the version committed:\n'
     block_list "$TMP/overlap" '    '
   fi
   if [ -s "$TMP/notinc" ]; then
@@ -411,13 +411,15 @@ fi
 WT_FP=$(fingerprint)
 C_FP=$(fingerprint_of "$C")
 printf '  Working-tree fingerprint: %s\n' "$WT_FP"
-printf '    (exactly what the working tree serves: the content reviewed)\n'
-# Matching the working tree says nothing about what a release holds: only the
-# commit's own content is released.
+printf '    (exactly what the current working tree serves)\n'
+# This compares the commit with the working tree as it is now. Whether that is
+# what was reviewed is a separate question, answered only by comparing with
+# the acceptance fingerprint; matching the working tree says nothing about
+# what a release holds, because only the commit's own content is released.
 if [ "$WT_FP" = "$C_FP" ]; then
-  printf '  Committed content: %s holds exactly the reviewed content (same fingerprint)\n' "$C_SHORT"
+  printf '  Committed content: %s holds exactly the current working tree'"'"'s content (same fingerprint)\n' "$C_SHORT"
 else
-  printf '  WARNING: %s does not hold the reviewed content (its fingerprint is %s, not %s):\n' "$C_SHORT" "$C_FP" "$WT_FP"
+  printf '  WARNING: %s does not hold the current working tree'"'"'s content (its fingerprint is %s, not %s):\n' "$C_SHORT" "$C_FP" "$WT_FP"
   printf '           a release of %s leaves out the working-tree differences listed above\n' "$C_SHORT"
 fi
 exit 0

@@ -295,10 +295,10 @@ overrides it, and without one the release comparisons are skipped.
 .genesis/bin/genesis-state --fingerprint <commit> # a commit's fingerprint
 ```
 
-`--against <commit>` compares the working tree — what was reviewed, wherever
-the working tree is served — with the commit submitted for acceptance: files
-the commit changes whose working-tree version differs (the version reviewed
-is not the version committed), other changes the working tree serves that the
+`--against <commit>` compares the current working tree — wherever it is
+served — with the commit submitted for acceptance: files the commit changes
+whose working-tree version differs (the working-tree version is not the
+version committed), other changes the working tree serves that the
 commit does not contain, commits added after it, and whether `HEAD` contains
 it at all. It ends with a **working-tree fingerprint**: a hash of exactly what
 the working tree serves — every file's path, content and Git mode, so the
@@ -308,9 +308,11 @@ holding exactly that content has the same fingerprint
 (`--fingerprint <commit>`).
 
 Matching the working tree and being committed are different facts, and the
-report states both: whether the working tree is what was reviewed (the
-fingerprint), and whether the commit holds that content (`Committed content:
-… holds exactly the reviewed content`, or a `WARNING` that it does not). A
+report states both: the current working tree's fingerprint, and whether the
+commit holds that content (`Committed content: … holds exactly the current
+working tree's content`, or a `WARNING` that it does not). The report compares
+with the working tree as it is now; only a comparison with the acceptance
+fingerprint says anything about what was reviewed. A
 release script compares the fingerprint with the working tree, to tell whether
 it changed since review, and with the commit it releases, to tell whether the
 release holds what was reviewed; reviewed changes that were never committed

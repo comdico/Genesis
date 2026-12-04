@@ -1745,20 +1745,27 @@ test_acceptance_report_separates_reviewed_from_committed() {
   OUT=$(cd "$proj" && "$s" --against "$c")
   assert_out_contains "matches $(short_sha "$proj") exactly"
   assert_out_contains "Working-tree fingerprint:"
-  assert_out_contains "holds exactly the reviewed content"
+  assert_out_contains "holds exactly the current working tree's content"
+  # It compares with the working tree as it is now, which is not necessarily
+  # what was reviewed: only the acceptance fingerprint can say that.
+  assert_out_lacks "reviewed content"
+  assert_out_lacks "version reviewed"
 
   # The reviewed version of a committed file differs from the committed one.
   printf 'a, edited after commit\n' > "$proj/a.txt"
   # The working tree also serves something the commit does not contain.
   printf 'u\n' > "$proj/unrelated.txt"
   OUT=$(cd "$proj" && "$s" --against "$c")
-  assert_out_contains "the version reviewed is not the version committed"
+  assert_out_contains "the working-tree version is not the version committed"
   assert_out_contains "    a.txt"
   assert_out_contains "also serves changes that are not in"
   assert_out_contains "    unrelated.txt"
   # A working tree that matches what was reviewed is not a commit that holds it.
-  assert_out_contains "does not hold the reviewed content"
-  assert_out_lacks "holds exactly the reviewed content"
+  assert_out_contains "does not hold the current working tree's content"
+  assert_out_lacks "holds exactly"
+  # Every comparison here is with the working tree as it is now.
+  assert_out_lacks "reviewed content"
+  assert_out_lacks "version reviewed"
 
   git -C "$proj" checkout -q -- a.txt
   rm "$proj/unrelated.txt"
@@ -1814,7 +1821,7 @@ test_fingerprint_includes_the_executable_bit() {
   [ "$fpx" != "$fp0" ] || fail "an executable-bit change did not change the fingerprint"
   OUT=$(cd "$proj" && "$s" --against HEAD)
   assert_out_contains "    run.sh"
-  assert_out_contains "does not hold the reviewed content"
+  assert_out_contains "does not hold the current working tree's content"
 
   # Committing it gives the commit the reviewed fingerprint.
   git -C "$proj" add run.sh
